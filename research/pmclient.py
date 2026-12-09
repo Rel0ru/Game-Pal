@@ -1,5 +1,5 @@
 """Throttled public-data clients for Kalshi and Polymarket US (no keys needed)."""
-import json, time, urllib.request, urllib.parse, urllib.error, threading
+import json, os, time, base64, urllib.request, urllib.parse, urllib.error, threading
 
 KALSHI = "https://api.elections.kalshi.com/trade-api/v2"
 PMUS = "https://gateway.polymarket.us"
@@ -13,14 +13,32 @@ class Throttle:
             if now < self.next: time.sleep(self.next - now)
             self.next = max(now, self.next) + self.gap
 
-_k = Throttle(2.5)    # Kalshi basic tier: 20 reads/s; stay well under
+_k = Throttle(12)   # signed basic tier: 200 tokens/s, 10 per read    # Kalshi basic tier: 20 reads/s; stay well under
 _p = Throttle(10)   # Polymarket US public: 20 req/s/IP
 
-def _get(url, throttle, tries=6):
+_kkey = None
+def _kalshi_headers(url):
+    """Signs a Kalshi request when KALSHI_API_KEY_ID and a private key are in the environment."""
+    global _kkey
+    kid = os.environ.get("KALSHI_API_KEY_ID", "").strip()
+    raw = os.environ.get("KALSHI_PRIVATE_KEY") or os.environ.get("KALSHI_PRIVATE_KEY_B64")
+    if not kid or not raw or not url.startswith(KALSHI): return {}
+    if _kkey is None:
+        from cryptography.hazmat.primitives import serialization
+        pem = raw.replace("\\n", "\n")
+        if "BEGIN" not in pem:
+            pem = "-----BEGIN PRIVATE KEY-----\n" + pem.strip() + "\n-----END PRIVATE KEY-----\n"
+        _kkey = serialization.load_pem_private_key(pem.encode(), password=None)
+    ts = str(int(time.time() * 1000))
+    path = urllib.parse.urlparse(url).path
+    sig = base64.b64encode(_kkey.sign((ts + "GET" + path).encode())).decode()
+    return {"KALSHI-ACCESS-KEY": kid, "KALSHI-ACCESS-TIMESTAMP": ts, "KALSHI-ACCESS-SIGNATURE": sig}
+
+def _get(url, throttle, tries=8):
     delay = 1.0
     for i in range(tries):
         throttle.wait()
-        req = urllib.request.Request(url, headers={"accept": "application/json", "user-agent": "pm-research/0.1"})
+        req = urllib.request.Request(url, headers={"accept": "application/json", "user-agent": "pm-research/0.1", **_kalshi_headers(url)})
         try:
             with urllib.request.urlopen(req, timeout=40) as r:
                 return json.loads(r.read())

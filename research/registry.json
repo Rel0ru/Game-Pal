@@ -1,0 +1,47 @@
+{
+  "protocol": {
+    "written": "2026-12-09T23:59Z, before any outcome-conditioned analysis of the HF corpus",
+    "splits": {
+      "discovery": "markets closing before 2025-07-01",
+      "validation": "markets closing 2025-07-01 .. 2025-10-31",
+      "lockbox": "markets closing 2025-11-01 .. 2026-01-29; opened once per hypothesis, after its rule is frozen",
+      "fresh": "markets closing 2026-02-01 onward, pulled from the Kalshi API; and the app's live forward ledger"
+    },
+    "costs": "Kalshi taker fee 0.07*mult*P*(1-P) per contract plus a 1-cent spread penalty on entry (last trade is not the ask); PM US Θ=0.11 app tier",
+    "weighting": "each event carries weight 1, split across its markets; confidence intervals by bootstrap over events",
+    "multiple_testing": "every test below counts; Holm correction across all registered tests at family-wise 5%",
+    "finding": "a rule that is positive after costs on validation AND lockbox, survives Holm, and has >= 200 independent events in each"
+  },
+  "hypotheses": [
+    {"id": "H001", "name": "Calibration surface", "status": "registered",
+     "claim": "Kalshi last-trade prices are miscalibrated in a way that depends jointly on price level, time to close and category, beyond the single price-only favorite-longshot curve already reported for Kalshi (Burgi, Deng & Whelan 2025).",
+     "test": "Fit the realized YES rate by (price bucket x horizon x category) on discovery with shrinkage toward the price-only curve. On validation, take the side the surface favors when |surface - price| exceeds cost; report return per dollar after costs."},
+    {"id": "H002", "name": "Taker flow is contrarian", "status": "registered",
+     "claim": "Net taker flow (YES-taker minus NO-taker contracts) over the prior 24h predicts the outcome against its own direction once price is controlled for: aggressive flow overshoots.",
+     "test": "Logistic regression of outcome on logit(price) plus standardized 24h and 1h signed flow, per horizon; out-of-sample log-loss improvement and the return of fading the top flow decile."},
+    {"id": "H003", "name": "Stale price drift", "status": "registered",
+     "claim": "When the last trade is old relative to the time left, the stale price is biased toward 50% (market forgot to decay), so the favored side is underpriced.",
+     "test": "Within price buckets, compare realized YES rate for age-of-last-trade quintiles; trade the favored side when age is in the top quintile."},
+    {"id": "H004", "name": "Short-horizon over-reaction", "status": "registered",
+     "claim": "The 1h and 24h price change predicts the outcome negatively beyond the current price (over-reaction) in event markets.",
+     "test": "Add (p - p_1h_ago) and (p - p_24h_ago) to the price-only logistic model; out-of-sample improvement and a fade-the-move rule."},
+    {"id": "H005", "name": "Sibling overround mispricing", "status": "registered",
+     "claim": "In mutually exclusive events whose sibling prices sum above 1, the sibling with the largest share of the overround is the most overpriced.",
+     "test": "At each horizon, normalize sibling prices to sum to 1 and compare calibration of raw vs normalized prices; buy NO on the sibling with the largest excess."},
+    {"id": "H006", "name": "Overnight pricing", "status": "registered",
+     "claim": "Prices whose last trade happened between 00:00 and 07:00 ET are less calibrated than daytime prices at the same level.",
+     "test": "Calibration error by hour-of-last-trade within price buckets; trade the calibration-corrected side only for overnight prices."},
+    {"id": "H007", "name": "Round-number anchoring", "status": "registered",
+     "claim": "Prices sitting at 10/20/25/50/75/80/90 cents are anchored: the realized rate deviates from the price more than at neighboring prices.",
+     "test": "Compare |realized - price| at round vs adjacent prices within horizons."},
+    {"id": "H008", "name": "Volume surge continuation", "status": "registered",
+     "claim": "An hour whose volume is several times the market's trailing 24h hourly average, with price moving, is informed: the move continues to settlement.",
+     "test": "Condition on vol_1h / (vol_24h/24) >= 4 and the sign of the 1h move; realized rate vs price."},
+    {"id": "H009", "name": "Cross-venue lead-lag", "status": "pending-data",
+     "claim": "For identical contracts on Kalshi and Polymarket US, one venue's quote changes lead the other's by enough to trade after fees.",
+     "test": "Needs synchronized quotes: the app's collector. Granger-style test on 1-minute mid changes; then a paper strategy."},
+    {"id": "H010", "name": "Structural arbitrage frequency", "status": "pending-data",
+     "claim": "Ladder-monotonicity, mutually-exclusive-basket and cross-venue arbitrages appear on Kalshi and Polymarket US often enough, with enough depth, to be worth a small automated strategy after fees.",
+     "test": "Count, size and persistence of each structure in the live ledger; paper fills against fresh order books."}
+  ]
+}
