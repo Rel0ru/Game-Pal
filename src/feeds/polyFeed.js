@@ -23,6 +23,7 @@ export class PolyFeed extends DurableObject {
         const c = await loadBlob(ctx.storage.sql, 'catalog');
         if (c) { this.moneylines = new Map(c.v.moneylines.map(m => [m.slug, m])); this.assets = new Map(c.v.assets.map(m => [m.slug, m])); Object.assign(this.st, c.v.st || {}); this.st.catalogAt = c.at; this.st.restored = true; }
         const w = await loadBlob(ctx.storage.sql, 'want'); if (w) this.want = new Set(w.v);
+        const q = await loadBlob(ctx.storage.sql, 'quotes'); if (q) { this.quotesBySlug = new Map(q.v.quotes); this.st.quotesAt = q.v.at; }
       } catch (e) { this.err('restore', e); }
     });
   }
@@ -39,6 +40,8 @@ export class PolyFeed extends DurableObject {
     try {
       if (t - this.st.catalogAt > 2 * 3600) await run('catalog', () => this.sweepCatalog());
       await run('quotes', () => this.pollQuotes());
+      // memory does not survive hibernation (~10 s idle): keep the latest books for Core's next read
+      await run('persist', () => saveBlob(this.ctx.storage.sql, 'quotes', { at: this.st.quotesAt, quotes: [...this.quotesBySlug.entries()] }));
     } finally { this.busy = false; }
   }
   // Only the families used for matching are fetched (server-side filters): game moneylines and crypto markets.

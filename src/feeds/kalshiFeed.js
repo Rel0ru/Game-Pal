@@ -1,4 +1,6 @@
 // KalshiFeed Durable Object: live Kalshi state held in memory (SQLite row writes are billed, quotes are not stored).
+// Idle Durable Objects hibernate after ~10 s and lose memory, so every tick ends by persisting the little state the
+// next tick or the Core object needs (one gzip blob), flushing the trade tape to R2, and handing Core the fresh list.
 //  - hot sweep (every 60 s): open markets closing within 48 h, kept in memory with quotes
 //  - universe sweep (every 20 min): every open event with nested markets; structural checks run page by page and
 //    only events that produced an opportunity, or that are game events for cross-venue matching, are retained
@@ -15,7 +17,7 @@ import { blobTable, saveBlob, loadBlob } from '../lib/blob.js';
 // Markets closing within 48 h. Game markets close 2-4 days after tip-off; twins and positions outside this window are
 // quoted on demand by quotes(). Memory matters: the three objects can share one 128 MB isolate.
 const HOT_S = 48 * 3600;
-const ARCHIVE_EVERY = 120;   // tape flush interval (s): keeps the in-memory buffer small
+const ARCHIVE_EVERY = 0;     // flush the tape every tick: memory does not survive hibernation
 
 export class KalshiFeed extends DurableObject {
   constructor(ctx, env) {
@@ -41,6 +43,8 @@ export class KalshiFeed extends DurableObject {
           this.opps.universe = u.v.opps; Object.assign(this.st, u.v.st); this.st.restored = true;
           this.games = new Map((u.v.games || []).map(g => [g.event, g]));
         }
+        const h = await loadBlob(ctx.storage.sql, 'tick');
+        if (h) { this.opps.hot = h.v.oppsHot || []; this.opps.at = h.v.oppsAt || 0; this.tape.lastTs = h.v.tapeLastTs || this.tape.lastTs; Object.assign(this.st, h.v.st || {}); this.tape.total = h.v.tapeTotal || 0; }
       } catch (e) { this.err('restore', e); }
     });
   }
@@ -63,8 +67,12 @@ export class KalshiFeed extends DurableObject {
       await run('hot', () => this.sweepHot());
       await run('tape', () => this.pollTape());
       if (t - this.st.universeAt > 20 * 60) await run('universe', () => this.sweepUniverse());
-      if (t - this.tape.lastArchive > ARCHIVE_EVERY) await run('archive', () => this.archiveTape());
+      if (t - this.tape.lastArchive >= ARCHIVE_EVERY) await run('archive', () => this.archiveTape());
+      await run('persist', () => saveBlob(this.ctx.storage.sql, 'tick', { oppsHot: this.opps.hot, oppsAt: this.opps.at, tapeLastTs: this.tape.lastTs, tapeTotal: this.tape.total,
+        st: { hotAt: this.st.hotAt, hotCount: this.st.hotCount, tapeAt: this.st.tapeAt, tapeLastBatch: this.st.tapeLastBatch, seriesAt: this.st.seriesAt, quoteSnapAt: this.st.quoteSnapAt } }));
     } finally { this.busy = false; }
+    // hand the fresh opportunities to Core while this instance is still awake (waitUntil also defers hibernation)
+    this.ctx.waitUntil(this.env.CORE.get(this.env.CORE.idFromName('main')).feedReady().catch(e => this.err('feedReady', e)));
   }
 
   async loadSeries() {
@@ -184,7 +192,7 @@ export class KalshiFeed extends DurableObject {
         if (this.tape.seen.has(id)) continue;
         const ts = Math.floor(Date.parse(tr.created_time) / 1000); if (ts > maxTs) maxTs = ts;
         const p = Number(tr.yes_price_dollars), c = Number(tr.count_fp ?? tr.count), ty = tr.taker_side === 'yes';
-        this.tape.buf.push(`${ts},${tr.ticker},${p},${c},${ty ? 'y' : 'n'}`); n++;
+        this.tape.buf.push(`${ts},${tr.ticker},${p},${c},${ty ? 'y' : 'n'},${id}`); n++;
         if (tr.ticker.startsWith('KXMV')) continue;
         let f = this.flow.get(tr.ticker); if (!f) { f = { m: new Map(), lastP: p, lastTs: ts }; this.flow.set(tr.ticker, f); }
         const minute = Math.floor(ts / 60), b = f.m.get(minute) || [0, 0, 0, 0];
@@ -208,16 +216,19 @@ export class KalshiFeed extends DurableObject {
 
   async archiveTape() {
     if (!this.env.LAKE || !this.tape.buf.length) { this.tape.lastArchive = nowS(); return; }
-    const body = 'ts,ticker,yes_price,count,taker\n' + this.tape.buf.join('\n') + '\n';
+    // trade_id is kept so overlapping polls (the de-dup set does not survive hibernation) can be de-duplicated later
+    const body = 'ts,ticker,yes_price,count,taker,trade_id\n' + this.tape.buf.join('\n') + '\n';
     const gz = await new Response(new Blob([body]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
     const d = new Date(this.tape.bufFrom * 1000).toISOString();
     await this.env.LAKE.put(`kalshi/trades/${d.slice(0, 10)}/${d.slice(11, 19).replace(/:/g, '')}.csv.gz`, gz, { httpMetadata: { contentType: 'application/gzip' } });
-    // hot-set quote snapshot alongside (spreads and depth are not recoverable from trades)
+    this.tape.buf = []; this.tape.bufFrom = nowS(); this.tape.lastArchive = nowS();
+    // hot-set quote snapshot every 10 minutes (spreads and depth are not recoverable from trades)
+    if (nowS() - (this.st.quoteSnapAt || 0) < 600) return;
+    this.st.quoteSnapAt = nowS();
     const snap = [...this.hot.values()].filter(m => m.yb || m.ya).map(m => [m.t, m.yb, m.ya, m.ybs, m.yas, m.last, m.v24, m.oi, m.close].join(',')).join('\n');
     const sgz = await new Response(new Blob(['ticker,yb,ya,ybs,yas,last,v24,oi,close\n' + snap]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
     const n = new Date().toISOString();
     await this.env.LAKE.put(`kalshi/quotes/${n.slice(0, 10)}/${n.slice(11, 19).replace(/:/g, '')}.csv.gz`, sgz, { httpMetadata: { contentType: 'application/gzip' } });
-    this.tape.buf = []; this.tape.bufFrom = nowS(); this.tape.lastArchive = nowS();
   }
 
   // ---- RPC for the Core object ----
