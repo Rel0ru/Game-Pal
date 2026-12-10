@@ -36,7 +36,7 @@ async function viaBridge(env, rulesA, rulesB) {
 export async function rulesRelation(env, rulesA, rulesB) {
   if (env.BRIDGE_URL && env.BRIDGE_SECRET) { const v = await viaBridge(env, rulesA, rulesB); if (v) return v; }
   if (!env.AI) return { error: 'no AI binding' };
-  const r = await env.AI.run(MODEL, { messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: `<rules id="A">${clip(rulesA)}</rules>\n<rules id="B">${clip(rulesB)}</rules>` }], max_tokens: 900 });
+  const r = await env.AI.run(MODEL, { messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: `<rules id="A">${clip(rulesA)}</rules>\n<rules id="B">${clip(rulesB)}</rules>` }], max_tokens: 2500 });   // reasoning tokens count toward the limit; 900 truncated about half the answers
   const text = r?.choices?.[0]?.message?.content ?? r?.response ?? '';
   const v = parseVerdict(text);
   return v ? { ...v, model: MODEL } : { error: 'unparseable model output', raw: String(text).slice(0, 300), model: MODEL };

@@ -40,7 +40,7 @@
     <h2>Hypotheses</h2>
     <div class="chips" id="hypChips"></div>
     <div id="hypList" class="cards"></div>
-    <p class="note"><b>Caveat on every backtest below:</b> entries are priced at the last trade before the decision time plus one cent, not at the ask, because the historical corpus has trades but no quotes. Near close, where these edges concentrate, books are wide and the last trade can sit at the bid. The live ledger prices every research signal at the real ask; treat it as the deciding test.</p>
+    <p class="note"><b>Caveat on every backtest below:</b> entries are priced at the last trade before the decision time plus one cent, not at the ask, because the historical corpus has trades but no quotes. Near close, where these edges concentrate, books are wide and the last trade can sit at the bid. The live ledger re-quotes every new research emission on a fresh order book and records that ask as the entry (voiding it if the edge is gone); treat it as the deciding test.</p>
     <h2>Tests run</h2>
     <div id="testTable"></div>
   </section>

@@ -316,6 +316,138 @@
     "n": 16,
     "note": "too few"
    }
+  },
+  {
+   "split": "val",
+   "h": "6h",
+   "rule": "surface",
+   "sampled": 700,
+   "with_quote": 449,
+   "ask_minus_last_cents_median": 2.0,
+   "share_ask_at_or_above_99c": 0.082,
+   "last_plus_1c": {
+    "mean": 0.0645,
+    "lo": -0.1204,
+    "hi": 0.282,
+    "p_one_sided": 0.24,
+    "events": 412,
+    "trades": 449
+   },
+   "at_real_ask": {
+    "mean": -0.0374,
+    "lo": -0.1942,
+    "hi": 0.1447,
+    "p_one_sided": 0.702,
+    "events": 412,
+    "trades": 449
+   },
+   "at_real_ask_ex97": {
+    "mean": -0.043,
+    "lo": -0.2271,
+    "hi": 0.159,
+    "p_one_sided": 0.668,
+    "events": 359,
+    "trades": 387
+   }
+  },
+  {
+   "split": "val",
+   "h": "1d",
+   "rule": "surface",
+   "sampled": 700,
+   "with_quote": 432,
+   "ask_minus_last_cents_median": 2.0,
+   "share_ask_at_or_above_99c": 0.065,
+   "last_plus_1c": {
+    "mean": -0.1349,
+    "lo": -0.2867,
+    "hi": 0.0415,
+    "p_one_sided": 0.936,
+    "events": 397,
+    "trades": 432
+   },
+   "at_real_ask": {
+    "mean": -0.1967,
+    "lo": -0.3301,
+    "hi": -0.045,
+    "p_one_sided": 0.99,
+    "events": 397,
+    "trades": 432
+   },
+   "at_real_ask_ex97": {
+    "mean": -0.2079,
+    "lo": -0.3646,
+    "hi": -0.0514,
+    "p_one_sided": 0.996,
+    "events": 353,
+    "trades": 380
+   }
+  },
+  {
+   "split": "lock",
+   "h": "6h",
+   "rule": "surface",
+   "sampled": 700,
+   "with_quote": 509,
+   "ask_minus_last_cents_median": 1.0,
+   "share_ask_at_or_above_99c": 0.022,
+   "last_plus_1c": {
+    "mean": -0.0878,
+    "lo": -0.2183,
+    "hi": 0.0737,
+    "p_one_sided": 0.876,
+    "events": 492,
+    "trades": 509
+   },
+   "at_real_ask": {
+    "mean": -0.1164,
+    "lo": -0.249,
+    "hi": 0.0198,
+    "p_one_sided": 0.948,
+    "events": 492,
+    "trades": 509
+   },
+   "at_real_ask_ex97": {
+    "mean": -0.1261,
+    "lo": -0.2704,
+    "hi": 0.0276,
+    "p_one_sided": 0.95,
+    "events": 451,
+    "trades": 466
+   }
+  },
+  {
+   "split": "lock",
+   "h": "1d",
+   "rule": "surface",
+   "sampled": 700,
+   "with_quote": 454,
+   "ask_minus_last_cents_median": 2.0,
+   "share_ask_at_or_above_99c": 0.029,
+   "last_plus_1c": {
+    "mean": 0.1904,
+    "lo": -0.1254,
+    "hi": 0.579,
+    "p_one_sided": 0.118,
+    "events": 439,
+    "trades": 454
+   },
+   "at_real_ask": {
+    "mean": -0.1235,
+    "lo": -0.2728,
+    "hi": 0.0759,
+    "p_one_sided": 0.91,
+    "events": 439,
+    "trades": 454
+   },
+   "at_real_ask_ex97": {
+    "mean": -0.1299,
+    "lo": -0.2959,
+    "hi": 0.0443,
+    "p_one_sided": 0.92,
+    "events": 391,
+    "trades": 402
+   }
   }
  ],
  "lockbox": [

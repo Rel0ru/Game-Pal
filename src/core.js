@@ -43,6 +43,9 @@ const MIGRATIONS = [['twins', 'exp', 'INTEGER'], ['emissions', 'checked_ts', 'IN
 // Signals whose payoff is guaranteed at the emitted prices. Their record only means something if those prices could
 // actually be traded, so each new emission is re-checked against fresh order books and voided when it could not fill.
 const GUARANTEED = new Set(['K-LADDER', 'K-MUTEX-NO', 'K-BRACKET-YES', 'XV-ARB']);
+// Research signals are found on listing quotes that can be a minute old; each new emission is re-quoted on a fresh
+// order book and its entry set to that ask, so the forward record is priced at what could actually be paid.
+const RESEARCH = new Set(['CAL-SURFACE', 'LATE-FAV']);
 const DEFAULT_STRATEGIES = [
   ['paper-xv-arb', 'XV-ARB', 'paper', 10], ['paper-k-ladder', 'K-LADDER', 'paper', 10],
   ['paper-k-mutex', 'K-MUTEX-NO', 'paper', 10], ['paper-k-bracket', 'K-BRACKET-YES', 'paper', 10],
@@ -116,6 +119,7 @@ export class Core extends DurableObject {
       for (const em of fresh) {
         try {
           if (GUARANTEED.has(em.sig)) { const v = await this.verify(em); if (!v.ok) continue; }
+          if (RESEARCH.has(em.sig)) { const ok = await this.requote(em); if (!ok) continue; }
           await this.paper(em);
         } catch (e) { this.err('paper', e); }
       }
@@ -151,8 +155,11 @@ export class Core extends DurableObject {
       try {
         const pm = await this.pfeed().market(x.pm); const desc = pm?.market?.description;
         const k = rules[x.k]; if (!k || !desc) continue;
-        // A = Kalshi YES; B = the PM side mapped to it (long side, or short side when inverted)
-        const pmText = (x.inverted ? 'This contract pays if the market below settles to the OTHER side (the short side): ' : '') + desc;
+        // A = Kalshi YES; B = the PM side mapped to it, named explicitly (the long side, or the short side when inverted)
+        const side = (pm.market.marketSides || []).find(s => !!s.long === !x.inverted);
+        const who = side?.team?.name || side?.description;
+        if (!who) continue;
+        const pmText = `Contract B pays $1 if ${who} wins, under these market rules: ${desc}`;
         const v = await this.aiRelation(`twin|${x.k}|${x.pm}`, `${k.title}. ${k.primary}\n${k.secondary}`, pmText);
         if (!v.error && v.relation === 'equivalent' && !v.differences) {
           this.sql.exec(`UPDATE twins SET confidence = 'ai-checked' WHERE k = ? AND pm = ?`, x.k, x.pm);
@@ -216,7 +223,9 @@ export class Core extends DurableObject {
 
   dkey(o, t) {
     const legs = o.legs.map(l => `${l.venue}:${l.market}:${l.side}`).sort().join('|');
-    return `${o.sig}|${legs}|${etDay(t)}`;   // one ledger entry per opportunity per trading day
+    // one ledger entry per opportunity per trading day; guaranteed-payoff structures get an hourly bucket so a pair
+    // voided on stale quotes is re-verified when it reappears later
+    return GUARANTEED.has(o.sig) ? `${o.sig}|${legs}|${etDay(t)}|${Math.floor(t / 3600)}` : `${o.sig}|${legs}|${etDay(t)}`;
   }
 
   // Write new opportunities to the ledger (entry fields are never edited afterwards); refresh persistence fields of
@@ -249,10 +258,11 @@ export class Core extends DurableObject {
   // emitted price. Unexecutable emissions are voided with the reason, so they never count as wins.
   // Cached AI verdict for a pair of rule texts.
   async aiRelation(key, rulesA, rulesB) {
-    const hit = this.sql.exec('SELECT verdict FROM ai_checks WHERE k = ?', key).toArray()[0];
-    if (hit) return JSON.parse(hit.verdict);
+    const hit = this.sql.exec('SELECT verdict, ts FROM ai_checks WHERE k = ?', key).toArray()[0];
+    if (hit) { const v = JSON.parse(hit.verdict); if (!v.error || nowS() - hit.ts < 6 * 3600) return v; }
     const v = await rulesRelation(this.env, rulesA, rulesB);
-    if (!v.error) this.sql.exec('INSERT OR REPLACE INTO ai_checks (k, verdict, ts) VALUES (?, ?, ?)', key, JSON.stringify(v), nowS());
+    // failures are cached too (retried after 6 h) so one bad pair cannot use every tick's AI budget
+    this.sql.exec('INSERT OR REPLACE INTO ai_checks (k, verdict, ts) VALUES (?, ?, ?)', key, JSON.stringify(v), nowS());
     return v;
   }
   // K-LADDER pays only if the unlikely contract's YES implies the likely contract's YES. Ask the rules, not the strikes.
@@ -287,6 +297,29 @@ export class Core extends DurableObject {
     else this.sql.exec(`UPDATE emissions SET context = ?, status = 'void', resolved_ts = ?, outcome = ? WHERE id = ?`, JSON.stringify(ctx), nowS(),
       JSON.stringify({ reason: `not executable on fresh books ${ms} ms later` }), em.id);
     return { ok, ms, legs };
+  }
+
+  async requote(em) {
+    const l = em.legs[0], t0 = Date.now();
+    const asks = await this.freshAsks(l), best = asks[0]?.[0] ?? null;
+    const row = this.sql.exec('SELECT context FROM emissions WHERE id = ?', em.id).toArray()[0];
+    const ctx = { ...(row?.context ? JSON.parse(row.context) : {}), listingAsk: l.price, freshAsk: best, requoteMs: Date.now() - t0 };
+    const f = best != null ? walk(asks, em.size, 0.99) : { qty: 0 };
+    let reason = null;
+    if (best == null || f.qty < 1) reason = 'no ask on a fresh order book';
+    const n = Math.max(1, Math.floor(f.qty || 0)), avg = f.avg ?? best;
+    const fee = best != null ? kalshiFee(avg, n) : 0;
+    const per = em.modelP != null && best != null ? em.modelP - avg - fee / n : null;
+    if (!reason && em.sig === 'CAL-SURFACE' && !(per >= 0.03)) reason = `fresh ask ${(avg * 100).toFixed(1)}c leaves ${per == null ? '?' : (per * 100).toFixed(1)}c per contract, below the 3c threshold`;
+    if (!reason && avg >= 0.99) reason = 'fresh ask at 99c or more';
+    if (reason) {
+      this.sql.exec(`UPDATE emissions SET context = ?, status = 'void', resolved_ts = ?, outcome = ? WHERE id = ?`, JSON.stringify(ctx), nowS(), JSON.stringify({ reason }), em.id);
+      return false;
+    }
+    const legs = [{ ...l, price: +avg.toFixed(4), fee }];
+    this.sql.exec('UPDATE emissions SET legs = ?, size = ?, cost = ?, edge = ?, best_edge = ?, context = ? WHERE id = ?',
+      JSON.stringify(legs), n, +(avg * n + fee).toFixed(4), per == null ? null : +(per * n).toFixed(4), per == null ? null : +(per * n).toFixed(4), JSON.stringify(ctx), em.id);
+    return true;
   }
 
   // ---------- paper trading ----------
