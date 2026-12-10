@@ -69,6 +69,8 @@ export class Core extends DurableObject {
       try {
         const v = await loadBlob(this.sql, 'view');
         if (v) { this.live = new Map(v.v.live); this.liveAt = v.v.liveAt; this.twinView = v.v.twins; this.st.tickAt = v.v.liveAt; this.st.restored = true; }
+        // schedules survive hibernation, or every wake-up would re-match ~1000 twins and re-scan settlements
+        Object.assign(this.st, this.getMeta('times', {}));
       } catch (e) { this.err('restore', e); }
     });
   }
@@ -85,21 +87,24 @@ export class Core extends DurableObject {
     await Promise.all([this.kfeed().kick(), this.pfeed().kick()]);
     return true;
   }
+  // The Kalshi feed calls this at the end of each of its ticks; the alarm is a fallback if the feed stalls.
+  async feedReady() { if (nowS() - (this.st.tickAt || 0) >= 30) await this.tick(); return true; }
   async alarm() {
-    try { await this.tick(); } catch (e) { this.err('tick', e); }
+    try { if (nowS() - (this.st.tickAt || 0) >= 50) await this.tick(); } catch (e) { this.err('tick', e); }
     await this.ctx.storage.setAlarm(Date.now() + 60_000);
   }
 
   async tick() {
     if (this.busy) return; this.busy = true;
     const t0 = Date.now(), t = nowS();
+    this.st.tickAt = t;   // claim the slot so a concurrent feedReady/alarm does not start a second tick
     try {
       const kf = this.kfeed(), pf = this.pfeed();
       const opps = [];
       // 1. structural opportunities found by the Kalshi feed
       try { const o = await kf.opportunities(); opps.push(...o.list); } catch (e) { this.err('kalshi-opps', e); }
       // 2. twins: re-match games every 10 minutes; crypto windows every tick
-      if (t - this.st.matchAt > 600) { try { await this.matchTwins(); } catch (e) { this.err('match', e); } }
+      if (t - (this.st.matchAt || 0) > 600) { try { await this.matchTwins(); } catch (e) { this.err('match', e); } }
       try { opps.push(...await this.crossVenueOpps(t)); } catch (e) { this.err('xv', e); }
       // (research-driven signals are computed inside KalshiFeed and arrive with the structural list above)
       // 4. ledger + paper trading
@@ -112,8 +117,8 @@ export class Core extends DurableObject {
         } catch (e) { this.err('paper', e); }
       }
       // 5. settlement every 10 minutes
-      if (t - this.st.resolveAt > 600) { try { await this.resolve(); } catch (e) { this.err('resolve', e); } this.st.resolveAt = t; }
-      if (t - this.st.gapArchiveAt > 600) { try { await this.archiveGaps(); } catch (e) { this.err('gap-archive', e); } }
+      if (t - (this.st.resolveAt || 0) > 600) { try { await this.resolve(); } catch (e) { this.err('resolve', e); } this.st.resolveAt = t; this.saveTimes(); }
+      try { await this.archiveGaps(); } catch (e) { this.err('gap-archive', e); }   // every tick: memory does not survive hibernation
       this.st.tickAt = t; this.st.tickMs = Date.now() - t0; this.st.lastOpps = opps.length; this.st.lastNew = fresh.length;
       try { await saveBlob(this.sql, 'view', { live: [...this.live.entries()], liveAt: this.liveAt, twins: this.twinView || [] }); } catch (e) { this.err('save-view', e); }
     } finally { this.busy = false; }
@@ -125,12 +130,14 @@ export class Core extends DurableObject {
     const tw = matchGames(kg, pg), t = nowS();
     const exp = Object.fromEntries(kg.flatMap(g => g.teams.map(tm => [tm.ticker, g.exp || null])));
     for (const x of tw) this.sql.exec(`INSERT INTO twins (k, pm, inverted, family, confidence, note, first_ts, last_ts, exp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(k, pm) DO UPDATE SET last_ts = excluded.last_ts, confidence = excluded.confidence, exp = excluded.exp`, x.k, x.pm, x.inverted ? 1 : 0, x.family, x.confidence, x.note, t, t, exp[x.k] ?? null);
-    this.st.matchAt = t; this.st.lastMatched = tw.length;
+      ON CONFLICT(k, pm) DO UPDATE SET last_ts = excluded.last_ts, confidence = excluded.confidence, exp = excluded.exp
+      WHERE twins.last_ts < excluded.last_ts - 3600 OR twins.confidence IS NOT excluded.confidence`, x.k, x.pm, x.inverted ? 1 : 0, x.family, x.confidence, x.note, t, t, exp[x.k] ?? null);
+    this.st.matchAt = t; this.st.lastMatched = tw.length; this.saveTimes();
   }
+  saveTimes() { this.setMeta('times', { matchAt: this.st.matchAt || 0, resolveAt: this.st.resolveAt || 0, lastMatched: this.st.lastMatched || 0 }); }
 
   activeTwins(t) {
-    const games = this.sql.exec('SELECT * FROM twins WHERE last_ts > ?', t - 3600).toArray().map(r => ({ ...r, inverted: !!r.inverted }));
+    const games = this.sql.exec('SELECT * FROM twins WHERE last_ts > ?', t - 3 * 3600).toArray().map(r => ({ ...r, inverted: !!r.inverted }));
     return [...games, ...cryptoTwins(t)];
   }
 
