@@ -262,6 +262,14 @@ export class KalshiFeed extends DurableObject {
     }
     return out;
   }
+  async rules(tickers) {
+    const out = {};
+    for (let i = 0; i < tickers.length; i += 100) {
+      const d = await this.k.get('/markets', { tickers: tickers.slice(i, i + 100).join(','), limit: 1000 });
+      for (const m of d.markets || []) out[m.ticker] = { title: m.title, sub: m.yes_sub_title, primary: m.rules_primary || '', secondary: (m.rules_secondary || '').slice(0, 1200) };
+    }
+    return out;
+  }
   async orderbook(ticker) { return this.k.get(`/markets/${ticker}/orderbook`, { depth: 10 }); }
   async lastTrade(ticker) {
     const f = this.flow.get(ticker); if (f) return f.lastTs;

@@ -12,6 +12,7 @@
     ]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Core", "KalshiFeed", "PolyFeed"] }],
+  "ai": { "binding": "AI" },
   "r2_buckets": [{ "binding": "LAKE", "bucket_name": "game-pal-lake" }],
   "triggers": { "crons": ["* * * * *"] },
   "limits": { "cpu_ms": 120000 },
