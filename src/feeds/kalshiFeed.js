@@ -8,12 +8,14 @@ import { DurableObject } from 'cloudflare:workers';
 import { Kalshi, compactMarket } from '../venues/kalshi.js';
 import { mutexNoBasket, exhaustiveYesBasket, ladderViolations, isCompleteBracketSet } from '../signals/arb.js';
 import { kalshiEventDate, LEAGUES } from '../match.js';
+import { calSurface, lateFav, lateFavCandidates } from '../signals/stat.js';
 import { nowS } from '../lib/util.js';
 import { blobTable, saveBlob, loadBlob } from '../lib/blob.js';
 
-// Game markets close 2-4 days after tip-off (latest close), so the hot window must reach past 48 h.
-const HOT_S = 96 * 3600;
-const ARCHIVE_EVERY = 600;
+// Markets closing within 48 h. Game markets close 2-4 days after tip-off; twins and positions outside this window are
+// quoted on demand by quotes(). Memory matters: the three objects can share one 128 MB isolate.
+const HOT_S = 48 * 3600;
+const ARCHIVE_EVERY = 120;   // tape flush interval (s): keeps the in-memory buffer small
 
 export class KalshiFeed extends DurableObject {
   constructor(ctx, env) {
@@ -26,6 +28,7 @@ export class KalshiFeed extends DurableObject {
     this.opps = { universe: [], hot: [], at: 0 };
     this.games = new Map();        // event -> {event, series, date, teams}
     this.extra = new Map();        // ticker -> compact market fetched on demand (not in the hot set), with .upd
+    this.model = null; this.modelAt = 0; this.ageCache = new Map();
     this.tape = { lastTs: nowS() - 120, seen: new Set(), buf: [], bufFrom: nowS(), lastArchive: nowS(), total: 0 };
     this.st = { boot: Date.now(), hotAt: 0, universeAt: 0, seriesAt: 0, tapeAt: 0, hotCount: 0, universeEvents: 0, universeMarkets: 0, errors: [], tasks: {} };
     this.busy = false;
@@ -36,6 +39,7 @@ export class KalshiFeed extends DurableObject {
         if (u) {
           this.eventMeta = new Map(u.v.events.map(e => [e.e, e])); this.series = new Map(u.v.series);
           this.opps.universe = u.v.opps; Object.assign(this.st, u.v.st); this.st.restored = true;
+          this.games = new Map((u.v.games || []).map(g => [g.event, g]));
         }
       } catch (e) { this.err('restore', e); }
     });
@@ -84,8 +88,33 @@ export class KalshiFeed extends DurableObject {
     }
     this.st.hotAt = t; this.st.hotCount = this.hot.size;
     this.opps.hot = this.structural(groupBy([...this.hot.values()], m => m.e), 'hot');
+    try { this.opps.hot.push(...await this.researchSignals(t)); } catch (e) { this.err('research-signals', e); }
     this.opps.at = t;
     this.collectGames([...this.hot.values()]);
+  }
+
+  // Research-driven signals (CAL-SURFACE, LATE-FAV) on the hot set, computed here so the markets never leave this
+  // object; only the resulting opportunities go to Core.
+  async researchSignals(t) {
+    if (!this.model || t - this.modelAt > 3600) {
+      const o = await this.env.LAKE?.get('models/calibration_v1.json');
+      if (o) { this.model = await o.json(); this.modelAt = t; }
+    }
+    if (!this.model) return [];
+    const view = [];
+    for (const m of this.hot.values()) {
+      if (!(m.yb > 0) || !(m.ya > 0)) continue;
+      const meta = this.eventMeta.get(m.e);
+      view.push({ ...m, cat: meta?.cat || this.series.get(m.s)?.cat || null, etitle: meta?.title || null, mult: this.mult(m.s) });
+    }
+    const out = calSurface(view, this.model, t);
+    const cands = lateFavCandidates(view, t).slice(0, 60);
+    const need = cands.filter(m => { const c = this.ageCache.get(m.t); return !c || t - c.at > 600; }).slice(0, 25);
+    for (const m of need) { try { this.ageCache.set(m.t, { lastTs: await this.lastTrade(m.t), at: t }); } catch (e) { /* skip */ } }
+    const ages = {}; for (const m of cands) { const c = this.ageCache.get(m.t); if (c?.lastTs) ages[m.t] = t - c.lastTs; }
+    for (const [k, c] of this.ageCache) if (t - c.at > 7200) this.ageCache.delete(k);
+    out.push(...lateFav(cands, ages, this.model, t));
+    return out;
   }
 
   rememberEvent(e) {
@@ -113,6 +142,7 @@ export class KalshiFeed extends DurableObject {
   async sweepUniverse() {
     const t = nowS(); let events = 0, markets = 0; const opps = [];
     const prev = this.eventMeta; this.eventMeta = new Map();   // rebuilt from open events only
+    const games = new Map();
     for await (const page of this.k.pages('/events', 'events', { status: 'open', with_nested_markets: true, limit: 200 }, 200)) {
       const by = new Map();
       for (const e of page) {
@@ -120,25 +150,28 @@ export class KalshiFeed extends DurableObject {
         const ms = (e.markets || []).map(m => { const c = compactMarket(m); delete c.title; return c; });
         markets += ms.length;
         if (ms.length >= 2) by.set(e.event_ticker, ms);
+        if (LEAGUES[e.series_ticker] && ms.length === 2) games.set(e.event_ticker, this.gameOf(e.event_ticker, ms));
       }
       opps.push(...this.structural(by, 'universe'));
     }
     // drop metadata for events that are no longer open and not hot
     this.opps.universe = opps; this.st.universeAt = t; this.st.universeEvents = events; this.st.universeMarkets = markets;
+    this.games = games;
     // keep metadata only for open events, then persist what a restart would otherwise have to re-scan
     for (const m of this.hot.values()) if (!this.eventMeta.has(m.e) && prev.has(m.e)) this.eventMeta.set(m.e, prev.get(m.e));
-    await saveBlob(this.ctx.storage.sql, 'universe', { events: [...this.eventMeta.values()], series: [...this.series.entries()], opps,
+    await saveBlob(this.ctx.storage.sql, 'universe', { events: [...this.eventMeta.values()], series: [...this.series.entries()], opps, games: [...games.values()],
       st: { universeAt: t, universeEvents: events, universeMarkets: markets, seriesAt: this.st.seriesAt } });
   }
 
+  gameOf(ev, list) {
+    return { event: ev, series: list[0].s, date: kalshiEventDate(ev), exp: list[0].exp, teams: list.map(m => ({ ticker: m.t, code: m.t.split('-').pop(), name: m.sub })) };
+  }
+  // Refresh game events seen in the hot set; the universe sweep supplies the rest (game markets close days later).
   collectGames(ms) {
     const by = groupBy(ms.filter(m => LEAGUES[m.s]), m => m.e);
-    this.games.clear();
-    for (const [ev, list] of by) {
-      if (list.length !== 2) continue;
-      this.games.set(ev, { event: ev, series: list[0].s, date: kalshiEventDate(ev), exp: list[0].exp,
-        teams: list.map(m => ({ ticker: m.t, code: m.t.split('-').pop(), name: m.sub })) });
-    }
+    for (const [ev, list] of by) if (list.length === 2) this.games.set(ev, this.gameOf(ev, list));
+    const today = new Date(Date.now() - 2 * 86400e3).toISOString().slice(0, 10);
+    for (const [ev, g] of this.games) if (g.date && g.date < today) this.games.delete(ev);
   }
 
   async pollTape() {
@@ -188,16 +221,16 @@ export class KalshiFeed extends DurableObject {
   }
 
   // ---- RPC for the Core object ----
-  status() { return { ...this.st, signed: this.k.signed, http: this.k.stats, flowMarkets: this.flow.size, tapeTotal: this.tape.total, oppsHot: this.opps.hot.length, oppsUniverse: this.opps.universe.length, games: this.games.size }; }
+  status() { return { ...this.st, signed: this.k.signed, http: this.k.stats, flowMarkets: this.flow.size, tapeTotal: this.tape.total, tapeBuffered: this.tape.buf.length, extra: this.extra.size, oppsHot: this.opps.hot.length, oppsUniverse: this.opps.universe.length, games: this.games.size, modelLoaded: !!this.model }; }
   opportunities() { return { at: this.opps.at, universeAt: this.st.universeAt, list: [...this.opps.hot, ...this.opps.universe] }; }
   gameEvents() { return [...this.games.values()]; }
   // Quotes for the requested tickers: from the hot set, else fetched now (batched, cached 50 s). Keeps twins and
   // open positions quoted even right after an eviction, before the next hot sweep.
-  async quotes(tickers) {
+  async quotes(tickers, maxAge = 90) {
     const t = nowS(), out = {}, missing = [];
     for (const x of tickers) {
       const m = this.hot.get(x) || this.extra.get(x);
-      if (m && t - m.upd < 90) out[x] = { ...m, mult: this.mult(m.s), flow: this.flowStats(x) }; else missing.push(x);
+      if (m && t - m.upd < maxAge) out[x] = { ...m, mult: this.mult(m.s), flow: this.flowStats(x) }; else missing.push(x);
     }
     for (let i = 0; i < Math.min(missing.length, 300); i += 100) {
       try {
@@ -207,10 +240,6 @@ export class KalshiFeed extends DurableObject {
     }
     for (const [k, m] of this.extra) if (t - m.upd > 3600) this.extra.delete(k);
     return out;
-  }
-  hotMarkets() {
-    const t = nowS();
-    return [...this.hot.values()].map(m => ({ ...m, cat: this.eventMeta.get(m.e)?.cat || this.series.get(m.s)?.cat || null, etitle: this.eventMeta.get(m.e)?.title || null, mult: this.mult(m.s), flow: this.flowStats(m.t, t) }));
   }
   eventInfo(events) { const o = {}; for (const e of events) o[e] = this.eventMeta.get(e) || null; return o; }
   // Settlement lookup for the ledger: up to 100 tickers per call
