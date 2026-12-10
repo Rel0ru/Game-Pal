@@ -115,8 +115,8 @@ async function renderResearch() {
   if (v2) {
     const cell = x => x && x.mean != null ? `<span class="${x.mean > 0 ? 'pos' : 'neg'}">${pct(x.mean)}</span> <span class="muted">(${pct(x.lo)} … ${pct(x.hi)}, ${x.events} ev.)</span>` : '<span class="muted">too few</span>';
     $('#v2').innerHTML = `<h2>Execution test: re-priced at the real ask</h2><p class="note">${esc((r.registry.protocol.lessons || [])[0] || '')}</p>
-      <div class="tablewrap"><table><thead><tr><th>Split</th><th>Horizon</th><th>Rule</th><th class="num">Quoted / sampled</th><th class="num">Ask − last (median)</th><th>Last + 1¢</th><th>At real ask</th></tr></thead><tbody>
-      ${v2.ask_repricing.map(o => `<tr><td>${esc(o.split)}</td><td>${esc(o.h)}</td><td>${esc(o.rule)}</td><td class="num">${o.with_quote} / ${o.sampled}</td><td class="num">${o.ask_minus_last_cents_median ?? '—'}¢</td><td class="small">${cell(o.last_plus_1c)}</td><td class="small">${cell(o.at_real_ask)}</td></tr>`).join('')}</tbody></table></div>
+      <div class="tablewrap"><table><thead><tr><th>Test</th><th>At real ask</th><th>Last + 1¢ (same rows)</th><th class="num">Quoted</th><th class="num">Ask − last</th></tr></thead><tbody>
+      ${v2.ask_repricing.map(o => `<tr><td>${esc(o.split)} · ${esc(o.h)}<div class="small muted">${esc(o.rule)}</div></td><td class="small">${cell(o.at_real_ask)}</td><td class="small">${cell(o.last_plus_1c)}</td><td class="num">${o.with_quote}/${o.sampled}</td><td class="num">${o.ask_minus_last_cents_median ?? '—'}¢</td></tr>`).join('')}</tbody></table></div>
       <h2>Lockbox (opened once, frozen rules, last + 1¢)</h2><div class="tablewrap"><table><thead><tr><th>Hypothesis</th><th>Rule</th><th>Return per $</th></tr></thead><tbody>
       ${v2.lockbox.filter(x => x.mean != null).map(x => `<tr><td>${esc(x.id)}</td><td>${esc(x.rule)}</td><td class="small">${cell(x)}</td></tr>`).join('')}</tbody></table></div>
       <h2>Calibration slope by horizon</h2><p class="note">Logistic slope of outcomes on market log-odds (1 = calibrated, above 1 = under-confident), from last trades.</p>
