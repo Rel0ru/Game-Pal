@@ -2,7 +2,7 @@
 // The user can change every limit and the kill switch from the app (admin token required).
 export const DEFAULT_LIMITS = {
   perOrderUsd: 5,         // max cost (price x contracts + fees) of one order group
-  dailyLossUsd: 15,       // stop opening positions once today's realized + open loss reaches this (ET trading day)
+  dailyLossUsd: 15,       // stop opening positions once today's settled loss + open positions marked at the bid reach this (ET day)
   exposureUsd: 50,        // max total cost of open positions
   maxOrdersPerHour: 30,
   killSwitch: false,      // blocks every new order, paper and live

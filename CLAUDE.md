@@ -13,9 +13,12 @@ research protocol and architecture; this file has what a session needs to work o
 
 ## Deploy
 
-- Push/merge to `main` → `.github/workflows/deploy.yml` (check, test, `wrangler deploy --var BUILD --var BUILD_N`,
-  uploads the four venue secrets from Actions secrets). Work on a branch, open a PR, squash-merge.
-- `ADMIN_TOKEN` is a Worker secret set once with `wrangler secret put ADMIN_TOKEN`; the deploy does not touch it.
+- Push/merge to `main` → `.github/workflows/deploy.yml` (check, test, `wrangler deploy --var BUILD --var BUILD_N`).
+  Work on a branch, open a PR, squash-merge.
+- Worker secrets, set once with `wrangler secret put` (deploys keep them): `KALSHI_API_KEY_ID`,
+  `KALSHI_PRIVATE_KEY_B64`, `POLYMARKET_US_KEY_ID`, `POLYMARKET_US_SECRET_KEY`, `ADMIN_TOKEN`. The workflow does not
+  upload secrets, so a missing or renamed Actions secret cannot break or overwrite them.
+- The frozen live model is `models/calibration_v1.json` in R2; publish a model only with a version bump.
 - Verify: `curl -s https://game-pal.reloru.workers.dev/api/status` → `build` = merged SHA, feeds' `hotAt` and
   `quotesAt` recent.
 

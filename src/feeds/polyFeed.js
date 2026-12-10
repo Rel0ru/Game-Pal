@@ -76,7 +76,19 @@ export class PolyFeed extends DurableObject {
     this.want = next; if (changed) await saveBlob(this.ctx.storage.sql, 'want', [...next]);
     return this.want.size;
   }
-  quotes(slugs) { const o = {}; for (const s of slugs) { const q = this.quotesBySlug.get(s); if (q) o[s] = q; } return o; }
+  // Quotes for the requested slugs: from the last poll if under 90 s old, else fetched now (bounded).
+  async quotes(slugs) {
+    const t = nowS(), o = {}, missing = [];
+    for (const s of slugs) { const q = this.quotesBySlug.get(s); if (q && t - q.t < 90) o[s] = q; else missing.push(s); }
+    const one = async slug => {
+      try { const b = await this.p.get(`/v1/markets/${slug}/book`, {}, { fresh: true }); const q = parseBook(b); if (q) { delete q.bids; delete q.asks; this.quotesBySlug.set(slug, q); o[slug] = q; } }
+      catch (e) { /* missing market or not listed yet */ }
+    };
+    const todo = missing.slice(0, 80);
+    for (let i = 0; i < todo.length; i += 8) await Promise.all(todo.slice(i, i + 8).map(one));
+    for (const s of Object.keys(o)) o[s] = { ...o[s], fee: (this.moneylines.get(s) || this.assets.get(s))?.fee ?? null };
+    return o;
+  }
   async market(slug) { return this.p.get('/v1/market/slug/' + slug, {}, { fresh: true }); }
   async book(slug) { return this.p.get(`/v1/markets/${slug}/book`, {}, { fresh: true }); }
   async settlement(slug) { return this.p.get(`/v1/markets/${slug}/settlement`, {}, { fresh: true }); }

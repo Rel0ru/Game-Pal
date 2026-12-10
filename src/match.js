@@ -10,8 +10,10 @@ export const LEAGUES = {
   KXBSLGAME: 'bsl', KXLNBELITEGAME: 'lnb', KXABAGAME: 'aba', KXLKLGAME: 'lkl', KXCS2GAME: 'cs2', KXVALORANTGAME: 'valorant',
   KXDOTA2GAME: 'dota2', KXCODGAME: 'cod', KXGBLGAME: 'gbl', KXJBLEAGUEGAME: 'jpbl', KXSLBGAME: 'slb', KXGLGGAME: 'glg',
 };
-// Leagues whose game markets on both venues settle on the winner including overtime, with no tie outcome.
-// NFL games can tie; until both venues' tie rules are compared it stays name-match only.
+// Leagues whose game rules were read side by side on 2026-12-10 (Kalshi rules_primary/secondary vs the PM market
+// description): both settle on the official winner including overtime (NHL: and shootout); basketball cannot tie.
+// Residual difference: a game not started within 48 h settles at a "fair price" on Kalshi and at the "last fair market
+// price" on PM, each determined by its own venue. NFL games can tie; they stay name-match only.
 const RULES_CHECKED = new Set(['nba', 'nhl', 'cbb', 'wcbb']);
 
 const ET = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -23,7 +25,8 @@ export function kalshiEventDate(eventTicker) {
   return m && MON[m[2]] ? `20${m[1]}-${MON[m[2]]}-${m[3]}` : null;
 }
 const norm = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
-const STOP = new Set(['the', 'of', 'fc', 'university', 'state', 'st', 'college']);
+// 'state' and 'st' are NOT stopwords: Kansas vs Kansas State, Michigan vs Michigan State must stay distinct.
+const STOP = new Set(['the', 'of', 'fc', 'university', 'college']);
 const toks = s => norm(s).split(' ').filter(w => w && !STOP.has(w));
 
 // How well a Kalshi team (code from the ticker suffix, name from yes_sub_title) fits a PM side's team.
@@ -53,17 +56,20 @@ export function matchGames(kalshiGames, pmGames) {
   for (const g of kalshiGames) {
     const league = LEAGUES[g.series]; if (!league || g.teams.length !== 2 || !g.date) continue;
     const cands = byKey.get(league + '|' + g.date) || [];
-    let best = null;
+    let best = null, ambiguous = false;
     for (const p of cands) {
-      // assignment: Kalshi team 0 -> PM side a, team 1 -> the other side
-      for (const flip of [false, true]) {
+      // assignment: Kalshi team 0 -> PM side a, team 1 -> the other side. The winning assignment must beat the
+      // flipped one by a clear margin, or a rivalry game (same city words) could map teams backwards.
+      const sc = [false, true].map(flip => {
         const a = p.sides[flip ? 1 : 0], b = p.sides[flip ? 0 : 1];
         const s0 = teamScore(g.teams[0], a), s1 = teamScore(g.teams[1], b);
-        const score = Math.min(s0, s1) * 10 + s0 + s1;
-        if (Math.min(s0, s1) >= 3 && (!best || score > best.score)) best = { p, flip, score, a, b };
-      }
+        return { p, flip, a, b, min: Math.min(s0, s1), score: Math.min(s0, s1) * 10 + s0 + s1 };
+      }).sort((x, y) => y.score - x.score);
+      if (sc[0].min < 3) continue;
+      if (sc[0].score - sc[1].score < 8) { ambiguous = true; continue; }
+      if (!best || sc[0].score > best.score) best = sc[0];
     }
-    if (!best) continue;
+    if (!best || (ambiguous && best.score < 60)) continue;
     const conf = RULES_CHECKED.has(league) ? 'rules-checked' : 'name-match';
     for (const [i, side] of [[0, best.a], [1, best.b]]) {
       twins.push({ k: g.teams[i].ticker, pm: best.p.slug, inverted: !side.long, family: 'game:' + league, confidence: conf,

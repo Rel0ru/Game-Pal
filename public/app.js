@@ -37,8 +37,8 @@ const FAMILIES = { all: 'All', structural: 'Structural', 'cross-venue': 'Cross-v
 let fam = store.get('fam') || 'all', signalsCache = null;
 function recordLine(r) {
   if (!r || !r.emitted) return 'No record yet: first emissions are being logged.';
-  if (!r.resolved) return `${r.emitted} logged since ${ago(r.since)}, none settled yet.`;
-  return `${r.resolved} settled of ${r.emitted}: ${r.wins} profitable, ${pct(r.returnPerDollar)} per dollar after fees (${usd(r.pnl)} on ${usd(r.cost)}).`;
+  if (!r.resolved) return `${r.emitted} logged (${r.events} distinct events) since ${ago(r.since)}, none settled yet.`;
+  return `${r.resolved} settled of ${r.emitted} (${r.resolvedEvents} events, ${r.eventsProfitable} of them profitable): ${pct(r.returnPerDollar)} per dollar after fees (${usd(r.pnl)} on ${usd(r.cost)}).`;
 }
 function legLine(l) {
   return `<li>Buy <b>${esc(l.side.toUpperCase())}</b> @ ${cents(l.price)} on <a href="${marketUrl(l.venue, l.market)}" target="_blank" rel="noopener">${venueName(l.venue)}</a> <span class="muted small">${esc(l.market)}${l.note ? ' · ' + esc(l.note) : ''}</span></li>`;
@@ -50,7 +50,8 @@ function oppCard(o) {
   else if (o.modelP != null) edge = `History says <b>${(o.modelP * 100).toFixed(0)}%</b> vs ask ${cents(o.legs[0].price)}: <span class="edge pos">${cents(o.perContract)}</span> per contract after fee`;
   else if (o.sig === 'XV-GAP') edge = `Kalshi mid ${cents(o.context?.kMid)} vs Polymarket ${cents(o.context?.pmMid)} (gap ${cents(Math.abs(o.context?.gap))})`;
   else if (o.sig === 'LATE-FAV') edge = `Favorite at ${cents(o.context?.mid)}, last trade ${Math.round((o.context?.ageS || 0) / 3600)}h ago`;
-  return `<article class="card"><div><span class="tag">${esc(def.family || '')}</span><span class="tag">${esc(o.sig)}</span><span class="muted small">closes in ${until(o.close)}</span></div>
+  const decide = o.context?.ttc != null ? `decides in ~${until(Math.floor(Date.now() / 1000) + o.context.ttc)}` : `closes in ${until(o.close)}`;
+  return `<article class="card"><div><span class="tag">${esc(def.family || '')}</span><span class="tag">${esc(o.sig)}</span><span class="muted small">${decide}</span></div>
     <h3>${esc(o.title || o.event || '')}</h3><div class="small muted">${esc(def.title || '')}</div>
     <ul class="legs">${o.legs.map(legLine).join('')}</ul><div class="small">${edge}</div>
     <div class="rec">Signal record: ${esc(recordLine(o.record))}</div><div class="rec">First seen ${ago(o.firstTs)}${o.cat ? ' · ' + esc(o.cat) : ''}</div></article>`;
@@ -151,11 +152,12 @@ async function renderAuto() {
     <label>Daily loss ($)<input type="number" step="1" min="0" name="dailyLossUsd" value="${L.dailyLossUsd}"></label>
     <label>Total exposure ($)<input type="number" step="1" min="0" name="exposureUsd" value="${L.exposureUsd}"></label>
     <label>Orders per hour<input type="number" step="1" min="0" name="maxOrdersPerHour" value="${L.maxOrdersPerHour}"></label>
-    <div class="row" style="grid-column:1/-1"><button type="submit">Save limits</button><span class="small muted">Now: exposure ${usd(d.risk.exposureUsd)}, today ${usd(d.risk.todayPnlUsd)}, ${d.risk.ordersLastHour} orders in the last hour</span><span id="limitsMsg" class="small"></span></div>`;
+    <div class="row" style="grid-column:1/-1"><button type="submit">Save limits</button><span class="small muted">Now: exposure ${usd(d.risk.exposureUsd)}; today ${usd(d.risk.todayPnlUsd)} (settled ${usd(d.risk.settledTodayUsd)}, open positions at the bid ${usd(d.risk.openMarksUsd)}); ${d.risk.ordersLastHour} orders in the last hour</span><span id="limitsMsg" class="small"></span></div>`;
   $('#killBtn').onclick = async () => { try { await api('/api/admin/limits', { method: 'POST', body: { killSwitch: !L.killSwitch } }); renderAuto(); } catch (e) { $('#limitsMsg').textContent = e.message; } };
-  $('#stratList').innerHTML = `<div class="tablewrap"><table><thead><tr><th>Strategy</th><th>Signal</th><th>Mode</th><th class="num">Max contracts</th></tr></thead><tbody>${d.strategies.map(s => `<tr><td>${esc(s.id)}</td><td>${esc(s.sig)}</td>
-    <td><select data-strat="${esc(s.id)}" data-field="mode">${['off', 'paper'].map(m => `<option${m === s.mode ? ' selected' : ''}>${m}</option>`).join('')}<option disabled>live (needs trading key + approval)</option></select></td>
-    <td class="num"><input type="number" min="1" max="1000" value="${s.max_contracts}" data-strat="${esc(s.id)}" data-field="max_contracts" style="width:80px"></td></tr>`).join('')}</tbody></table></div>`;
+  $('#stratList').innerHTML = `<div class="cards">${d.strategies.map(s => `<div class="card"><div><span class="tag">${esc(s.sig)}</span><span class="muted small">${esc(s.id)}</span></div>
+    <div class="grid3"><label>Mode<select data-strat="${esc(s.id)}" data-field="mode">${['off', 'paper'].map(m => `<option${m === s.mode ? ' selected' : ''}>${m}</option>`).join('')}<option disabled>live (needs trading key + approval)</option></select></label>
+    <label>Max contracts<input type="number" min="1" max="1000" value="${s.max_contracts}" data-strat="${esc(s.id)}" data-field="max_contracts"></label>
+    <label>Max days to close<input type="number" min="0.01" step="1" value="${s.max_days}" data-strat="${esc(s.id)}" data-field="max_days"></label></div></div>`).join('')}</div>`;
   const tot = d.totals || [];
   $('#paperTotals').innerHTML = tot.length ? `<div class="tablewrap"><table><thead><tr><th>Strategy</th><th class="num">Fills</th><th class="num">Open</th><th class="num">Cost</th><th class="num">Settled P&L</th></tr></thead><tbody>${tot.map(t => `<tr><td>${esc(t.strategy)}</td><td class="num">${t.n}</td><td class="num">${t.open}</td><td class="num">${usd(t.cost)}</td><td class="num ${t.pnl > 0 ? 'pos' : t.pnl < 0 ? 'neg' : ''}">${usd(t.pnl)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No paper fills yet.</div>';
   $('#orderLog').innerHTML = d.orders.length ? `<div class="tablewrap"><table><thead><tr><th>When</th><th>Strategy</th><th>Leg</th><th>Status</th><th class="num">Fill</th><th>Why</th></tr></thead><tbody>${d.orders.map(o => `<tr><td>${ago(o.ts)}</td><td>${esc(o.strategy)}</td><td>${esc(o.side?.toUpperCase())} ${esc(o.market)}<div class="small muted">${venueName(o.venue)} · limit ${cents(o.limit_px)} · ${o.latency_ms} ms</div></td><td>${esc(o.status)}</td><td class="num">${o.fill_qty ? o.fill_qty + ' @ ' + cents(o.fill_px) : '—'}</td><td class="small">${esc(o.reason || '')}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No orders yet.</div>';

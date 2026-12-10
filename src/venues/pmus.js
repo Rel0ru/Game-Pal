@@ -55,7 +55,7 @@ export function compactPmMarket(m) {
   return {
     slug: m.slug, q: m.question, cat: m.category, type: m.sportsMarketTypeV2 || m.marketType || (apt && apt.marketType) || '',
     game: m.gameId || null, start: isoToS(m.gameStartTime || m.startDate), end: isoToS(m.endDate), line: num(m.line),
-    tick: num(m.orderPriceMinTickSize), sides, closed: !!m.closed, active: !!m.active,
+    tick: num(m.orderPriceMinTickSize), fee: num(m.feeCoefficient), sides, closed: !!m.closed, active: !!m.active,
     asset: apt ? { cls: apt.asset?.assetClass, sym: apt.asset?.symbol, mtype: apt.marketType, index: apt.indexSymbol, ptb: amt(apt.priceToBeat), settle: amt(apt.settlementPrice) } : null,
     upd: Math.floor(Date.now() / 1000),
   };

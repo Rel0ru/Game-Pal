@@ -18,13 +18,14 @@ const SCHEMA = [
      dkey TEXT NOT NULL UNIQUE, first_ts INTEGER NOT NULL, last_ts INTEGER NOT NULL, seen INTEGER NOT NULL DEFAULT 1,
      title TEXT, event TEXT, cat TEXT, close_ts INTEGER, legs TEXT NOT NULL, size INTEGER NOT NULL, cost REAL NOT NULL,
      payoff_min REAL, edge REAL, model_p REAL, best_edge REAL, context TEXT, status TEXT NOT NULL DEFAULT 'open',
-     resolved_ts INTEGER, payoff REAL, pnl REAL, outcome TEXT)`,
+     resolved_ts INTEGER, payoff REAL, pnl REAL, outcome TEXT, checked_ts INTEGER)`,
   `CREATE INDEX IF NOT EXISTS em_sig ON emissions(sig, first_ts)`,
   `CREATE INDEX IF NOT EXISTS em_status ON emissions(status)`,
   `CREATE TABLE IF NOT EXISTS twins (k TEXT NOT NULL, pm TEXT NOT NULL, inverted INTEGER NOT NULL, family TEXT, confidence TEXT,
      note TEXT, first_ts INTEGER, last_ts INTEGER, PRIMARY KEY (k, pm))`,
   `CREATE TABLE IF NOT EXISTS strategies (id TEXT PRIMARY KEY, sig TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'off',
-     max_contracts INTEGER NOT NULL DEFAULT 10, min_edge REAL NOT NULL DEFAULT 0, live_approved_ts INTEGER, notes TEXT)`,
+     max_contracts INTEGER NOT NULL DEFAULT 10, min_edge REAL NOT NULL DEFAULT 0, max_days REAL NOT NULL DEFAULT 7,
+     live_approved_ts INTEGER, notes TEXT)`,
   `CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, strategy TEXT, emission_id INTEGER,
      group_id TEXT, mode TEXT NOT NULL, venue TEXT, market TEXT, side TEXT, limit_px REAL, qty REAL, status TEXT NOT NULL,
      fill_qty REAL, fill_px REAL, fee REAL, reason TEXT, risk TEXT, latency_ms INTEGER)`,
@@ -112,6 +113,7 @@ export class Core extends DurableObject {
       } catch (e) { this.err('research-signals', e); }
       // 4. ledger + paper trading
       const fresh = this.ingest(opps, t);
+      try { await this.refreshMarks(); } catch (e) { this.err('marks', e); }
       for (const em of fresh) { try { await this.paper(em); } catch (e) { this.err('paper', e); } }
       // 5. settlement every 10 minutes
       if (t - this.st.resolveAt > 600) { try { await this.resolve(); } catch (e) { this.err('resolve', e); } this.st.resolveAt = t; }
@@ -161,7 +163,9 @@ export class Core extends DurableObject {
       this.gapBuf.push([t, tw.k, tw.pm, k.yb, k.ya, p.bid, p.ask].join(','));
       const base = { event: k.e, series: k.s, title: tw.note, cat: tw.family, close: k.close };
       if (tw.confidence === 'rules-checked') {
-        for (const r of crossVenue(k, p, { n: 10, mult: k.mult })) {
+        // hand trades pay at least the app Tier 1 coefficient; a market with a higher coefficient charges that
+        const theta = Math.max(0.11, p0.fee || 0);
+        for (const r of crossVenue(k, p, { n: 10, mult: k.mult, theta })) {
           // express the PM leg in PM's own terms (long/short side) when the twin is inverted
           r.legs = r.legs.map(l => l.venue === 'pmus' && tw.inverted ? { ...l, side: l.side === 'yes' ? 'no' : 'yes', note: 'PM side inverted vs Kalshi YES' } : l);
           out.push({ sig: 'XV-ARB', ...base, ...r });
@@ -172,7 +176,7 @@ export class Core extends DurableObject {
         if (Math.abs(gap) >= 0.04 && !out.some(o => o.sig === 'XV-ARB' && o.legs[0].market === tw.k)) {
           // buy the cheaper venue's YES-equivalent at its ask
           const leg = gap > 0 ? { venue: 'kalshi', market: tw.k, side: 'yes', price: k.ya, fee: kalshiFee(k.ya, 10, k.mult) }
-            : { venue: 'pmus', market: tw.pm, side: tw.inverted ? 'no' : 'yes', price: p.ask, fee: pmFee(p.ask, 10) };
+            : { venue: 'pmus', market: tw.pm, side: tw.inverted ? 'no' : 'yes', price: p.ask, fee: pmFee(p.ask, 10, Math.max(0.11, p0.fee || 0)) };
           out.push({ sig: 'XV-GAP', ...base, legs: [leg], size: 10, cost: +(leg.price * 10 + leg.fee).toFixed(4), modelP: null, edge: null,
             context: { kMid: +km.toFixed(4), pmMid: +pm.toFixed(4), gap: +gap.toFixed(4), confidence: tw.confidence } });
         }
@@ -208,18 +212,40 @@ export class Core extends DurableObject {
   }
 
   // ---------- paper trading ----------
+  // Daily loss = today's settled P&L + open positions marked at the bid of the side held (cost if no quote).
   riskState(t) {
-    const exp = this.sql.exec(`SELECT coalesce(sum(cost), 0) AS c FROM positions WHERE status = 'open'`).toArray()[0].c;
+    const open = this.sql.exec(`SELECT venue, market, side, qty, cost FROM positions WHERE status = 'open'`).toArray();
+    const exp = open.reduce((a, p) => a + p.cost, 0);
     const day = etDay(t);
     const settled = this.sql.exec(`SELECT settled_ts, pnl FROM positions WHERE status = 'settled' AND settled_ts > ?`, t - 2 * 86400).toArray()
       .filter(r => etDay(r.settled_ts) === day).reduce((a, r) => a + (r.pnl || 0), 0);
+    let marks = 0;
+    for (const p of open) {
+      const q = this.marks?.[p.venue + ':' + p.market];
+      const bid = q ? (p.side === 'yes' ? q.bid : (q.ask != null ? 1 - q.ask : null)) : null;
+      marks += bid != null ? bid * p.qty - p.cost : 0;
+    }
     const orders = this.sql.exec(`SELECT count(DISTINCT group_id) AS n FROM orders WHERE ts > ? AND status IN ('filled', 'partial')`, t - 3600).toArray()[0].n;
-    return { exposureUsd: exp, todayPnlUsd: settled, ordersLastHour: orders };
+    return { exposureUsd: exp, todayPnlUsd: settled + marks, settledTodayUsd: settled, openMarksUsd: marks, ordersLastHour: orders };
+  }
+  async refreshMarks() {
+    const open = this.sql.exec(`SELECT DISTINCT venue, market FROM positions WHERE status = 'open'`).toArray();
+    const kt = open.filter(p => p.venue === 'kalshi').map(p => p.market), pt = open.filter(p => p.venue === 'pmus').map(p => p.market);
+    const [kq, pq] = await Promise.all([kt.length ? this.kfeed().quotes(kt) : {}, pt.length ? this.pfeed().quotes(pt) : {}]);
+    const m = {};
+    for (const [k, q] of Object.entries(kq)) m['kalshi:' + k] = { bid: q.yb || null, ask: q.ya || null };
+    for (const [k, q] of Object.entries(pq)) m['pmus:' + k] = { bid: q.bid, ask: q.ask };
+    this.marks = m;
   }
 
   async paper(em) {
     const strat = this.sql.exec(`SELECT * FROM strategies WHERE sig = ? AND mode IN ('paper', 'live')`, em.sig).toArray()[0];
     if (!strat) return;
+    const t1 = nowS();
+    if (em.close && em.close - t1 > strat.max_days * 86400) {
+      this.audit('paper-skip', `${strat.id} emission ${em.id}: closes in ${Math.round((em.close - t1) / 86400)} days, above the strategy's ${strat.max_days}-day cap`);
+      return;
+    }
     if (strat.mode === 'live') { this.audit('live-blocked', `${strat.id}: live trading is not enabled in this build; emission ${em.id} handled as paper`); }
     const t = nowS(), t0 = Date.now(), group = `g${em.id}-${t}`, limits = this.limits();
     // re-quote every leg from a fresh order book, at a limit no worse than the emitted price
@@ -257,7 +283,11 @@ export class Core extends DurableObject {
 
   // ---------- settlement ----------
   async resolve() {
-    const open = this.sql.exec(`SELECT id, legs, sig, cost, size FROM emissions WHERE status = 'open' AND (close_ts IS NULL OR close_ts < ?) LIMIT 400`, nowS() + 60).toArray();
+    // rotate through unresolved rows (least recently checked first) so stuck rows cannot starve newer ones
+    const open = this.sql.exec(`SELECT id, legs, sig, cost, size, close_ts FROM emissions WHERE status = 'open' AND (close_ts IS NULL OR close_ts < ?)
+      ORDER BY coalesce(checked_ts, 0) LIMIT 300`, nowS() + 60).toArray();
+    const tNow = nowS();
+    for (const e of open) this.sql.exec('UPDATE emissions SET checked_ts = ? WHERE id = ?', tNow, e.id);
     const pos = this.sql.exec(`SELECT * FROM positions WHERE status = 'open'`).toArray();
     const kt = new Set(), pt = new Set();
     for (const e of open) for (const l of JSON.parse(e.legs)) (l.venue === 'kalshi' ? kt : pt).add(l.market);
@@ -275,13 +305,17 @@ export class Core extends DurableObject {
         if (s.result === 'no') return side === 'no' ? 1 : 0;
         return null;   // scalar/void: leave open for manual review
       }
-      const s = ps[market]; const px = s && (s.settlementPx?.value ?? s.settlementPrice?.value ?? s.price?.value ?? s.settlement?.value);
-      if (px == null) return null; const v = Number(px); return side === 'yes' ? v : 1 - v;
+      // GET /v1/markets/{slug}/settlement -> {"slug": ..., "settlement": 1}: the long side's payout (404 until settled)
+      const s = ps[market]; const raw = s && (typeof s.settlement === 'object' ? s.settlement?.value : s.settlement);
+      if (raw == null) return null; const v = Number(raw); if (!isFinite(v)) return null; return side === 'yes' ? v : 1 - v;
     };
     const t = nowS();
     for (const e of open) {
       const legs = JSON.parse(e.legs); const pays = legs.map(l => payout(l.venue, l.market, l.side));
-      if (pays.some(x => x === null)) continue;
+      if (pays.some(x => x === null)) {
+        if (e.close_ts && t - e.close_ts > 30 * 86400) this.sql.exec(`UPDATE emissions SET status = 'void', resolved_ts = ?, outcome = ? WHERE id = ?`, t, JSON.stringify({ reason: 'unsettled 30 days after close (scalar, voided or unreadable)' }), e.id);
+        continue;
+      }
       const payoff = pays.reduce((a, x) => a + x, 0) * e.size;
       this.sql.exec(`UPDATE emissions SET status = 'resolved', resolved_ts = ?, payoff = ?, pnl = ?, outcome = ? WHERE id = ?`, t, payoff, payoff - e.cost, JSON.stringify(pays), e.id);
     }
@@ -306,11 +340,16 @@ export class Core extends DurableObject {
   signalStats() {
     const rows = this.sql.exec(`SELECT sig, count(*) AS n, sum(status = 'resolved') AS resolved, sum(CASE WHEN status = 'resolved' THEN pnl END) AS pnl,
       sum(CASE WHEN status = 'resolved' THEN cost END) AS cost, sum(CASE WHEN status = 'resolved' AND pnl > 0 THEN 1 ELSE 0 END) AS wins,
-      min(first_ts) AS since, max(first_ts) AS last FROM emissions GROUP BY sig`).toArray();
+      min(first_ts) AS since, max(first_ts) AS last, count(DISTINCT event) AS events,
+      count(DISTINCT CASE WHEN status = 'resolved' THEN event END) AS resolved_events FROM emissions GROUP BY sig`).toArray();
+    // per-event return: sum pnl / sum cost within each event, then the share of events that made money
+    const ev = this.sql.exec(`SELECT sig, event, sum(pnl) AS pnl FROM emissions WHERE status = 'resolved' GROUP BY sig, event`).toArray();
+    const evWins = {}; for (const r of ev) { evWins[r.sig] = evWins[r.sig] || [0, 0]; evWins[r.sig][0]++; if (r.pnl > 0) evWins[r.sig][1]++; }
     const by = Object.fromEntries(rows.map(r => [r.sig, r]));
     return signalList().map(s => {
       const r = by[s.id] || { n: 0, resolved: 0, pnl: 0, cost: 0, wins: 0 };
-      return { ...s, forward: { emitted: r.n, resolved: r.resolved || 0, wins: r.wins || 0, pnl: +(r.pnl || 0).toFixed(2), cost: +(r.cost || 0).toFixed(2),
+      return { ...s, forward: { emitted: r.n, events: r.events || 0, resolved: r.resolved || 0, resolvedEvents: r.resolved_events || 0,
+        eventsProfitable: (evWins[s.id] || [0, 0])[1], wins: r.wins || 0, pnl: +(r.pnl || 0).toFixed(2), cost: +(r.cost || 0).toFixed(2),
         returnPerDollar: r.cost ? +((r.pnl || 0) / r.cost).toFixed(4) : null, since: r.since || null, last: r.last || null } };
     });
   }
@@ -359,13 +398,14 @@ export class Core extends DurableObject {
         return json({ limits: after });
       }
       if (p === '/api/admin/strategy' && req.method === 'POST') {
-        const { id, mode, max_contracts } = await req.json();
+        const { id, mode, max_contracts, max_days } = await req.json();
         const s = this.sql.exec('SELECT * FROM strategies WHERE id = ?', id).toArray()[0];
         if (!s) return json({ error: 'unknown strategy' }, 404);
         if (mode && !['off', 'paper'].includes(mode)) return json({ error: 'live mode requires a trading key and explicit approval; not available in this build' }, 400);
         const n = max_contracts != null ? Math.max(1, Math.min(1000, Math.floor(+max_contracts))) : s.max_contracts;
-        this.sql.exec('UPDATE strategies SET mode = ?, max_contracts = ? WHERE id = ?', mode || s.mode, n, id);
-        this.audit('strategy', `${id}: mode ${s.mode} -> ${mode || s.mode}, max ${s.max_contracts} -> ${n}`);
+        const md = max_days != null && isFinite(+max_days) ? Math.max(0.01, Math.min(3650, +max_days)) : s.max_days;
+        this.sql.exec('UPDATE strategies SET mode = ?, max_contracts = ?, max_days = ? WHERE id = ?', mode || s.mode, n, md, id);
+        this.audit('strategy', `${id}: mode ${s.mode} -> ${mode || s.mode}, max contracts ${s.max_contracts} -> ${n}, max days ${s.max_days} -> ${md}`);
         return json({ ok: true });
       }
       if (p === '/api/admin/tick' && req.method === 'POST') { await this.tick(); return json({ ok: true, st: this.st }); }

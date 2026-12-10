@@ -11,7 +11,8 @@ import { kalshiEventDate, LEAGUES } from '../match.js';
 import { nowS } from '../lib/util.js';
 import { blobTable, saveBlob, loadBlob } from '../lib/blob.js';
 
-const HOT_S = 48 * 3600;
+// Game markets close 2-4 days after tip-off (latest close), so the hot window must reach past 48 h.
+const HOT_S = 96 * 3600;
 const ARCHIVE_EVERY = 600;
 
 export class KalshiFeed extends DurableObject {
@@ -24,6 +25,7 @@ export class KalshiFeed extends DurableObject {
     this.flow = new Map();         // ticker -> {m: Map(minute -> [n, vol, signed, pv]), lastP, lastTs}
     this.opps = { universe: [], hot: [], at: 0 };
     this.games = new Map();        // event -> {event, series, date, teams}
+    this.extra = new Map();        // ticker -> compact market fetched on demand (not in the hot set), with .upd
     this.tape = { lastTs: nowS() - 120, seen: new Set(), buf: [], bufFrom: nowS(), lastArchive: nowS(), total: 0 };
     this.st = { boot: Date.now(), hotAt: 0, universeAt: 0, seriesAt: 0, tapeAt: 0, hotCount: 0, universeEvents: 0, universeMarkets: 0, errors: [], tasks: {} };
     this.busy = false;
@@ -189,9 +191,21 @@ export class KalshiFeed extends DurableObject {
   status() { return { ...this.st, signed: this.k.signed, http: this.k.stats, flowMarkets: this.flow.size, tapeTotal: this.tape.total, oppsHot: this.opps.hot.length, oppsUniverse: this.opps.universe.length, games: this.games.size }; }
   opportunities() { return { at: this.opps.at, universeAt: this.st.universeAt, list: [...this.opps.hot, ...this.opps.universe] }; }
   gameEvents() { return [...this.games.values()]; }
-  quotes(tickers) {
-    const out = {};
-    for (const t of tickers) { const m = this.hot.get(t); if (m) out[t] = { ...m, mult: this.mult(m.s), flow: this.flowStats(t) }; }
+  // Quotes for the requested tickers: from the hot set, else fetched now (batched, cached 50 s). Keeps twins and
+  // open positions quoted even right after an eviction, before the next hot sweep.
+  async quotes(tickers) {
+    const t = nowS(), out = {}, missing = [];
+    for (const x of tickers) {
+      const m = this.hot.get(x) || this.extra.get(x);
+      if (m && t - m.upd < 90) out[x] = { ...m, mult: this.mult(m.s), flow: this.flowStats(x) }; else missing.push(x);
+    }
+    for (let i = 0; i < Math.min(missing.length, 300); i += 100) {
+      try {
+        const d = await this.k.get('/markets', { tickers: missing.slice(i, i + 100).join(','), limit: 1000 });
+        for (const m of d.markets || []) { const c = compactMarket(m); delete c.title; this.extra.set(c.t, c); out[c.t] = { ...c, mult: this.mult(c.s), flow: this.flowStats(c.t) }; }
+      } catch (e) { this.err('quotes', e); }
+    }
+    for (const [k, m] of this.extra) if (t - m.upd > 3600) this.extra.delete(k);
     return out;
   }
   hotMarkets() {

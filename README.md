@@ -64,8 +64,8 @@ First results (validation split, see the Research tab for all of them):
 
 ## Deploy
 
-Pushes to `main` run `.github/workflows/deploy.yml`: syntax check, tests, then `wrangler deploy` with the Kalshi and
-Polymarket US secrets. `ADMIN_TOKEN` is a Worker secret set once with `wrangler secret put`. Research results are
-published to R2 by `python3 research/publish.py --remote` (also run weekly by `research.yml`).
+Pushes to `main` run `.github/workflows/deploy.yml`: syntax check, tests, then `wrangler deploy`. The venue keys and
+`ADMIN_TOKEN` are Worker secrets set once with `wrangler secret put`. Research results are published to R2 by
+`python3 research/publish.py --remote`; `research.yml` reruns the pipeline on demand.
 
 Confirm a deploy: `curl -s https://game-pal.reloru.workers.dev/api/status` returns `build` equal to the merged commit.

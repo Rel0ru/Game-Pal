@@ -14,6 +14,9 @@ latest = {
 }
 out = R / "results" / "latest.json"; json.dump(latest, open(out, "w"))
 mode = "--local" if "--local" in sys.argv else "--remote"
-for key, path in [("research/latest.json", out), ("research/registry.json", R / "registry.json"), ("models/calibration_v1.json", R / "results" / "model_calibration_v1.json")]:
+items = [("research/latest.json", out), ("research/registry.json", R / "registry.json")]
+if "--no-model" not in sys.argv:   # the live model is frozen per version: publish it only on a version bump
+    items.append(("models/calibration_v1.json", R / "results" / "model_calibration_v1.json"))
+for key, path in items:
     subprocess.run(["npx", "-y", "wrangler@4.172.1", "r2", "object", "put", f"game-pal-lake/{key}", "--file", str(path), "--content-type", "application/json", mode], check=True, capture_output=True)
     print("put", key, mode)
