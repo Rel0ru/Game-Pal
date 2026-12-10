@@ -13,6 +13,7 @@ research protocol and architecture; this file has what a session needs to work o
 
 ## Deploy
 
+- The repository uses SHA-256 object ids: `actions/checkout` fails on it, so workflows clone by branch name with git.
 - Push/merge to `main` → `.github/workflows/deploy.yml` (check, test, `wrangler deploy --var BUILD --var BUILD_N`).
   Work on a branch, open a PR, squash-merge.
 - Worker secrets, set once with `wrangler secret put` (deploys keep them): `KALSHI_API_KEY_ID`,
