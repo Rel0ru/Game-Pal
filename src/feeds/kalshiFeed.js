@@ -1,0 +1,198 @@
+// KalshiFeed Durable Object: live Kalshi state held in memory (SQLite row writes are billed, quotes are not stored).
+//  - hot sweep (every 60 s): open markets closing within 48 h, kept in memory with quotes
+//  - universe sweep (every 20 min): every open event with nested markets; structural checks run page by page and
+//    only events that produced an opportunity, or that are game events for cross-venue matching, are retained
+//  - trade tape (every 60 s): all public trades since the last poll -> per-market flow windows; raw trades are
+//    archived to R2 every 10 min as gzip CSV for research
+import { DurableObject } from 'cloudflare:workers';
+import { Kalshi, compactMarket } from '../venues/kalshi.js';
+import { mutexNoBasket, exhaustiveYesBasket, ladderViolations, isCompleteBracketSet } from '../signals/arb.js';
+import { kalshiEventDate, LEAGUES } from '../match.js';
+import { nowS } from '../lib/util.js';
+
+const HOT_S = 48 * 3600;
+const ARCHIVE_EVERY = 600;
+
+export class KalshiFeed extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.k = new Kalshi(env);
+    this.hot = new Map();          // ticker -> compact market
+    this.eventMeta = new Map();    // event -> {e, s, title, mutex, cat}
+    this.series = new Map();       // series -> {cat, mult, feeType, freq, title}
+    this.flow = new Map();         // ticker -> {m: Map(minute -> [n, vol, signed, pv]), lastP, lastTs}
+    this.opps = { universe: [], hot: [], at: 0 };
+    this.games = new Map();        // event -> {event, series, date, teams}
+    this.tape = { lastTs: nowS() - 120, seen: new Set(), buf: [], bufFrom: nowS(), lastArchive: nowS(), total: 0 };
+    this.st = { boot: Date.now(), hotAt: 0, universeAt: 0, seriesAt: 0, tapeAt: 0, hotCount: 0, universeEvents: 0, universeMarkets: 0, errors: [], tasks: {} };
+    this.busy = false;
+  }
+
+  err(where, e) { this.st.errors.unshift({ at: new Date().toISOString(), where, msg: String(e?.message || e).slice(0, 300) }); this.st.errors.length = Math.min(this.st.errors.length, 20); }
+
+  async kick() { const a = await this.ctx.storage.getAlarm(); if (!a) await this.ctx.storage.setAlarm(Date.now() + 1000); return true; }
+
+  async alarm() {
+    try { await this.tick(); } catch (e) { this.err('tick', e); }
+    await this.ctx.storage.setAlarm(Date.now() + 60_000);
+  }
+
+  async tick() {
+    if (this.busy) return; this.busy = true;
+    const t = nowS();
+    const run = async (name, fn) => { const s = Date.now(); try { await fn(); this.st.tasks[name] = { ms: Date.now() - s, at: t, ok: true }; } catch (e) { this.st.tasks[name] = { ms: Date.now() - s, at: t, ok: false }; this.err(name, e); } };
+    try {
+      if (t - this.st.seriesAt > 6 * 3600) await run('series', () => this.loadSeries());
+      await run('hot', () => this.sweepHot());
+      await run('tape', () => this.pollTape());
+      if (t - this.st.universeAt > 20 * 60) await run('universe', () => this.sweepUniverse());
+      if (t - this.tape.lastArchive > ARCHIVE_EVERY) await run('archive', () => this.archiveTape());
+    } finally { this.busy = false; }
+  }
+
+  async loadSeries() {
+    const d = await this.k.get('/series');
+    for (const s of d.series || []) this.series.set(s.ticker, { cat: s.category, mult: s.fee_multiplier ?? 1, feeType: s.fee_type, freq: s.frequency, title: s.title });
+    this.st.seriesAt = nowS();
+  }
+  mult(series) { return this.series.get(series)?.mult ?? 1; }
+
+  async sweepHot() {
+    const t = nowS(), seen = new Set();
+    for await (const page of this.k.pages('/markets', 'markets', { status: 'open', mve_filter: 'exclude', min_close_ts: t, max_close_ts: t + HOT_S })) {
+      for (const m of page) { const c = compactMarket(m); delete c.title; this.hot.set(c.t, c); seen.add(c.t); }
+    }
+    for (const k of this.hot.keys()) if (!seen.has(k)) this.hot.delete(k);
+    // events we have not seen metadata for (the universe sweep fills most of them)
+    const missing = [...new Set([...this.hot.values()].map(m => m.e))].filter(e => !this.eventMeta.has(e)).slice(0, 400);
+    for (let i = 0; i < missing.length; i += 100) {
+      const d = await this.k.get('/events', { tickers: missing.slice(i, i + 100).join(','), limit: 200 });
+      for (const e of d.events || []) this.rememberEvent(e);
+    }
+    this.st.hotAt = t; this.st.hotCount = this.hot.size;
+    this.opps.hot = this.structural(groupBy([...this.hot.values()], m => m.e), 'hot');
+    this.opps.at = t;
+    this.collectGames([...this.hot.values()]);
+  }
+
+  rememberEvent(e) {
+    const s = this.series.get(e.series_ticker);
+    this.eventMeta.set(e.event_ticker, { e: e.event_ticker, s: e.series_ticker, title: e.title, sub: e.sub_title, mutex: !!e.mutually_exclusive, cat: e.category || s?.cat || null });
+  }
+
+  // Structural checks for a set of events: Map(event -> markets[])
+  structural(byEvent, source) {
+    const out = [];
+    for (const [ev, ms] of byEvent) {
+      const meta = this.eventMeta.get(ev); if (!meta || ms.length < 2) continue;
+      const mult = this.mult(meta.s);
+      const live = ms.filter(m => m.status === 'active' || m.status === 'open' || !m.status);
+      const base = { event: ev, series: meta.s, title: meta.title, cat: meta.cat, source, close: Math.min(...live.map(m => m.close || Infinity)) };
+      if (meta.mutex) {
+        const r = mutexNoBasket(live, { n: 10, mult }); if (r) out.push({ sig: 'K-MUTEX-NO', ...base, ...r });
+        if (isCompleteBracketSet(live)) { const y = exhaustiveYesBasket(live, { n: 10, mult }); if (y) out.push({ sig: 'K-BRACKET-YES', ...base, ...y }); }
+      }
+      for (const v of ladderViolations(live, { n: 10, mult }).slice(0, 3)) out.push({ sig: 'K-LADDER', ...base, ...v });
+    }
+    return out;
+  }
+
+  async sweepUniverse() {
+    const t = nowS(); let events = 0, markets = 0; const opps = [];
+    for await (const page of this.k.pages('/events', 'events', { status: 'open', with_nested_markets: true, limit: 200 }, 200)) {
+      const by = new Map();
+      for (const e of page) {
+        this.rememberEvent(e); events++;
+        const ms = (e.markets || []).map(m => { const c = compactMarket(m); delete c.title; return c; });
+        markets += ms.length;
+        if (ms.length >= 2) by.set(e.event_ticker, ms);
+      }
+      opps.push(...this.structural(by, 'universe'));
+    }
+    // drop metadata for events that are no longer open and not hot
+    this.opps.universe = opps; this.st.universeAt = t; this.st.universeEvents = events; this.st.universeMarkets = markets;
+  }
+
+  collectGames(ms) {
+    const by = groupBy(ms.filter(m => LEAGUES[m.s]), m => m.e);
+    this.games.clear();
+    for (const [ev, list] of by) {
+      if (list.length !== 2) continue;
+      this.games.set(ev, { event: ev, series: list[0].s, date: kalshiEventDate(ev), exp: list[0].exp,
+        teams: list.map(m => ({ ticker: m.t, code: m.t.split('-').pop(), name: m.sub })) });
+    }
+  }
+
+  async pollTape() {
+    const t = nowS(), from = this.tape.lastTs - 5;   // small overlap; trade ids de-duplicate
+    let maxTs = this.tape.lastTs, n = 0;
+    const newSeen = new Set();
+    for await (const page of this.k.pages('/markets/trades', 'trades', { min_ts: from, max_ts: t }, 60)) {
+      for (const tr of page) {
+        const id = tr.trade_id; newSeen.add(id);
+        if (this.tape.seen.has(id)) continue;
+        const ts = Math.floor(Date.parse(tr.created_time) / 1000); if (ts > maxTs) maxTs = ts;
+        const p = Number(tr.yes_price_dollars), c = Number(tr.count_fp ?? tr.count), ty = tr.taker_side === 'yes';
+        this.tape.buf.push(`${ts},${tr.ticker},${p},${c},${ty ? 'y' : 'n'}`); n++;
+        if (tr.ticker.startsWith('KXMV')) continue;
+        let f = this.flow.get(tr.ticker); if (!f) { f = { m: new Map(), lastP: p, lastTs: ts }; this.flow.set(tr.ticker, f); }
+        const minute = Math.floor(ts / 60), b = f.m.get(minute) || [0, 0, 0, 0];
+        b[0]++; b[1] += c; b[2] += ty ? c : -c; b[3] += p * c; f.m.set(minute, b);
+        if (ts >= f.lastTs) { f.lastTs = ts; f.lastP = p; }
+      }
+    }
+    this.tape.seen = newSeen; this.tape.lastTs = maxTs; this.tape.total += n; this.st.tapeAt = t; this.st.tapeLastBatch = n;
+    // prune flow older than 24 h
+    const cut = Math.floor((t - 86400) / 60);
+    for (const [k, f] of this.flow) { for (const m of f.m.keys()) if (m < cut) f.m.delete(m); if (!f.m.size) this.flow.delete(k); }
+  }
+
+  flowStats(ticker, t = nowS()) {
+    const f = this.flow.get(ticker); if (!f) return null;
+    const m1 = Math.floor((t - 3600) / 60), m0 = Math.floor((t - 86400) / 60);
+    let n1 = 0, v1 = 0, s1 = 0, n24 = 0, v24 = 0, s24 = 0;
+    for (const [m, b] of f.m) { if (m >= m0) { n24 += b[0]; v24 += b[1]; s24 += b[2]; } if (m >= m1) { n1 += b[0]; v1 += b[1]; s1 += b[2]; } }
+    return { n1, v1, s1, n24, v24, s24, lastP: f.lastP, lastTs: f.lastTs };
+  }
+
+  async archiveTape() {
+    if (!this.env.LAKE || !this.tape.buf.length) { this.tape.lastArchive = nowS(); return; }
+    const body = 'ts,ticker,yes_price,count,taker\n' + this.tape.buf.join('\n') + '\n';
+    const gz = await new Response(new Blob([body]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+    const d = new Date(this.tape.bufFrom * 1000).toISOString();
+    await this.env.LAKE.put(`kalshi/trades/${d.slice(0, 10)}/${d.slice(11, 19).replace(/:/g, '')}.csv.gz`, gz, { httpMetadata: { contentType: 'application/gzip' } });
+    // hot-set quote snapshot alongside (spreads and depth are not recoverable from trades)
+    const snap = [...this.hot.values()].filter(m => m.yb || m.ya).map(m => [m.t, m.yb, m.ya, m.ybs, m.yas, m.last, m.v24, m.oi, m.close].join(',')).join('\n');
+    const sgz = await new Response(new Blob(['ticker,yb,ya,ybs,yas,last,v24,oi,close\n' + snap]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+    const n = new Date().toISOString();
+    await this.env.LAKE.put(`kalshi/quotes/${n.slice(0, 10)}/${n.slice(11, 19).replace(/:/g, '')}.csv.gz`, sgz, { httpMetadata: { contentType: 'application/gzip' } });
+    this.tape.buf = []; this.tape.bufFrom = nowS(); this.tape.lastArchive = nowS();
+  }
+
+  // ---- RPC for the Core object ----
+  status() { return { ...this.st, signed: this.k.signed, http: this.k.stats, flowMarkets: this.flow.size, tapeTotal: this.tape.total, oppsHot: this.opps.hot.length, oppsUniverse: this.opps.universe.length, games: this.games.size }; }
+  opportunities() { return { at: this.opps.at, universeAt: this.st.universeAt, list: [...this.opps.hot, ...this.opps.universe] }; }
+  gameEvents() { return [...this.games.values()]; }
+  quotes(tickers) {
+    const out = {};
+    for (const t of tickers) { const m = this.hot.get(t); if (m) out[t] = { ...m, mult: this.mult(m.s), flow: this.flowStats(t) }; }
+    return out;
+  }
+  hotMarkets() {
+    const t = nowS();
+    return [...this.hot.values()].map(m => ({ ...m, cat: this.eventMeta.get(m.e)?.cat || this.series.get(m.s)?.cat || null, etitle: this.eventMeta.get(m.e)?.title || null, mult: this.mult(m.s), flow: this.flowStats(m.t, t) }));
+  }
+  eventInfo(events) { const o = {}; for (const e of events) o[e] = this.eventMeta.get(e) || null; return o; }
+  // Settlement lookup for the ledger: up to 100 tickers per call
+  async settlements(tickers) {
+    const out = {};
+    for (let i = 0; i < tickers.length; i += 100) {
+      const d = await this.k.get('/markets', { tickers: tickers.slice(i, i + 100).join(','), limit: 1000 });
+      for (const m of d.markets || []) out[m.ticker] = { status: m.status, result: m.result || '', settled: ['settled', 'finalized', 'determined'].includes(m.status), yb: Number(m.yes_bid_dollars), ya: Number(m.yes_ask_dollars), last: Number(m.last_price_dollars), close: m.close_time };
+    }
+    return out;
+  }
+  async orderbook(ticker) { return this.k.get(`/markets/${ticker}/orderbook`, { depth: 10 }); }
+}
+
+function groupBy(xs, f) { const m = new Map(); for (const x of xs) { const k = f(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return m; }
