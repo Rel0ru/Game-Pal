@@ -17,8 +17,11 @@ Worker (cron-driven check) ──Bearer BRIDGE_SECRET──▶ Cloudflare Tunnel
 ## Install (on the VM, in Termius)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Rel0ru/Game-Pal/main/bridge/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Rel0ru/Game-Pal/main/bridge/install.sh | BRIDGE_SECRET=<secret already set on the Worker> bash
 ```
+
+Without `BRIDGE_SECRET` the installer generates one and prints nothing secret; then set the Worker's copy with
+`npx wrangler secret put BRIDGE_SECRET` using the value in `/etc/market-lab-bridge.env`.
 
 It clones the repo, writes `/etc/market-lab-bridge.env` (a new `BRIDGE_SECRET`; the OAuth token and `CLAUDE_BIN`
 are reused from `/etc/claude-bridge.env`), installs and starts the `market-lab-bridge` systemd service on port 8791,
