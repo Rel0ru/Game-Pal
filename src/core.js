@@ -10,6 +10,7 @@ import { parseBook } from './venues/pmus.js';
 import { kalshiFee, pmFee } from './lib/fees.js';
 import { json, nowS } from './lib/util.js';
 import { blobTable, saveBlob, loadBlob } from './lib/blob.js';
+import { rulesRelation } from './ai.js';
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)`,
@@ -34,6 +35,7 @@ const SCHEMA = [
      settled_ts INTEGER, payoff REAL, pnl REAL)`,
   `CREATE INDEX IF NOT EXISTS pos_status ON positions(status)`,
   `CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, kind TEXT, msg TEXT)`,
+  `CREATE TABLE IF NOT EXISTS ai_checks (k TEXT PRIMARY KEY, verdict TEXT NOT NULL, ts INTEGER NOT NULL)`,
 ];
 // Paper trading starts on for the guaranteed-payoff structures (the machine-speed candidates); research signals
 // are recorded in the ledger only, for hand trading, until their forward record justifies a strategy.
@@ -106,6 +108,7 @@ export class Core extends DurableObject {
       // 2. twins: re-match games every 10 minutes; crypto windows every tick
       if (t - (this.st.matchAt || 0) > 600) { try { await this.matchTwins(); } catch (e) { this.err('match', e); } }
       try { opps.push(...await this.crossVenueOpps(t)); } catch (e) { this.err('xv', e); }
+      try { await this.aiCheckTwins((this.twinView || []).filter(x => x.kq && x.pq)); } catch (e) { this.err('ai-twins', e); }
       // (research-driven signals are computed inside KalshiFeed and arrive with the structural list above)
       // 4. ledger + paper trading
       const fresh = this.ingest(opps, t);
@@ -130,11 +133,34 @@ export class Core extends DurableObject {
     const tw = matchGames(kg, pg), t = nowS();
     const exp = Object.fromEntries(kg.flatMap(g => g.teams.map(tm => [tm.ticker, g.exp || null])));
     for (const x of tw) this.sql.exec(`INSERT INTO twins (k, pm, inverted, family, confidence, note, first_ts, last_ts, exp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(k, pm) DO UPDATE SET last_ts = excluded.last_ts, confidence = excluded.confidence, exp = excluded.exp
-      WHERE twins.last_ts < excluded.last_ts - 3600 OR twins.confidence IS NOT excluded.confidence`, x.k, x.pm, x.inverted ? 1 : 0, x.family, x.confidence, x.note, t, t, exp[x.k] ?? null);
+      ON CONFLICT(k, pm) DO UPDATE SET last_ts = excluded.last_ts, exp = excluded.exp,
+        confidence = CASE WHEN twins.confidence = 'ai-checked' THEN twins.confidence ELSE excluded.confidence END
+      WHERE twins.last_ts < excluded.last_ts - 3600 OR (twins.confidence IS NOT excluded.confidence AND twins.confidence != 'ai-checked')`, x.k, x.pm, x.inverted ? 1 : 0, x.family, x.confidence, x.note, t, t, exp[x.k] ?? null);
     this.st.matchAt = t; this.st.lastMatched = tw.length; this.saveTimes();
   }
   saveTimes() { this.setMeta('times', { matchAt: this.st.matchAt || 0, resolveAt: this.st.resolveAt || 0, lastMatched: this.st.lastMatched || 0 }); }
+
+  // Name-match twins get an AI comparison of Kalshi's rules with the PM market description. Only an "equivalent" verdict
+  // with no listed differences upgrades the pair to 'ai-checked', which lets it feed XV-ARB. At most 6 per tick, cached.
+  async aiCheckTwins(twins) {
+    const todo = twins.filter(x => x.confidence === 'name-match' && !x.family.startsWith('updown'))
+      .filter(x => !this.sql.exec('SELECT 1 FROM ai_checks WHERE k = ?', `twin|${x.k}|${x.pm}`).toArray().length).slice(0, 6);
+    if (!todo.length) return;
+    const rules = await this.kfeed().rules(todo.map(x => x.k));
+    for (const x of todo) {
+      try {
+        const pm = await this.pfeed().market(x.pm); const desc = pm?.market?.description;
+        const k = rules[x.k]; if (!k || !desc) continue;
+        // A = Kalshi YES; B = the PM side mapped to it (long side, or short side when inverted)
+        const pmText = (x.inverted ? 'This contract pays if the market below settles to the OTHER side (the short side): ' : '') + desc;
+        const v = await this.aiRelation(`twin|${x.k}|${x.pm}`, `${k.title}. ${k.primary}\n${k.secondary}`, pmText);
+        if (!v.error && v.relation === 'equivalent' && !v.differences) {
+          this.sql.exec(`UPDATE twins SET confidence = 'ai-checked' WHERE k = ? AND pm = ?`, x.k, x.pm);
+          this.audit('ai-twin', `${x.k} ↔ ${x.pm}: equivalent — ${v.reason}`);
+        } else this.audit('ai-twin', `${x.k} ↔ ${x.pm}: ${v.error || v.relation}${v.differences ? ' — ' + v.differences : ''}`);
+      } catch (e) { this.err('ai-twin', e); }
+    }
+  }
 
   activeTwins(t) {
     const games = this.sql.exec('SELECT * FROM twins WHERE last_ts > ?', t - 3 * 3600).toArray().map(r => ({ ...r, inverted: !!r.inverted }));
@@ -160,7 +186,7 @@ export class Core extends DurableObject {
       if (!k || !p) continue;
       this.gapBuf.push([t, tw.k, tw.pm, k.yb, k.ya, p.bid, p.ask].join(','));
       const base = { event: k.e, series: k.s, title: tw.note, cat: tw.family, close: k.close };
-      if (tw.confidence === 'rules-checked') {
+      if (tw.confidence === 'rules-checked' || tw.confidence === 'ai-checked') {
         // hand trades pay at least the app Tier 1 coefficient; a market with a higher coefficient charges that
         const theta = Math.max(0.11, p0.fee || 0);
         for (const r of crossVenue(k, p, { n: 10, mult: k.mult, theta })) {
@@ -217,7 +243,37 @@ export class Core extends DurableObject {
   }
   // Fresh-book check for a guaranteed-payoff emission: every leg must have at least one contract at or better than the
   // emitted price. Unexecutable emissions are voided with the reason, so they never count as wins.
+  // Cached AI verdict for a pair of rule texts.
+  async aiRelation(key, rulesA, rulesB) {
+    const hit = this.sql.exec('SELECT verdict FROM ai_checks WHERE k = ?', key).toArray()[0];
+    if (hit) return JSON.parse(hit.verdict);
+    const v = await rulesRelation(this.env, rulesA, rulesB);
+    if (!v.error) this.sql.exec('INSERT OR REPLACE INTO ai_checks (k, verdict, ts) VALUES (?, ?, ?)', key, JSON.stringify(v), nowS());
+    return v;
+  }
+  // K-LADDER pays only if the unlikely contract's YES implies the likely contract's YES. Ask the rules, not the strikes.
+  async ladderRulesOk(em) {
+    const [likely, unlikely] = [em.legs.find(l => l.side === 'yes'), em.legs.find(l => l.side === 'no')];
+    if (!likely || !unlikely) return { ok: false, reason: 'unexpected legs' };
+    const r = await this.kfeed().rules([likely.market, unlikely.market]);
+    const A = r[likely.market], B = r[unlikely.market];
+    if (!A || !B) return { ok: false, reason: 'rules unavailable' };
+    const v = await this.aiRelation(`ladder|${likely.market}|${unlikely.market}`, `${A.primary}\n${A.secondary}`, `${B.primary}\n${B.secondary}`);
+    if (v.error) return { ok: false, reason: 'AI check failed: ' + v.error, verdict: v };
+    return { ok: (v.relation === 'B_implies_A' || v.relation === 'equivalent') && v.same_underlying, verdict: v,
+      reason: `rules: ${v.relation}${v.same_underlying ? '' : ', different underlying'} — ${v.reason}` };
+  }
   async verify(em) {
+    if (em.sig === 'K-LADDER') {
+      const rc = await this.ladderRulesOk(em);
+      if (!rc.ok) {
+        const row = this.sql.exec('SELECT context FROM emissions WHERE id = ?', em.id).toArray()[0];
+        const ctx = { ...(row?.context ? JSON.parse(row.context) : {}), rulesCheck: rc };
+        this.sql.exec(`UPDATE emissions SET context = ?, status = 'void', resolved_ts = ?, outcome = ? WHERE id = ?`, JSON.stringify(ctx), nowS(), JSON.stringify({ reason: rc.reason }), em.id);
+        this.audit('rules-check', `emission ${em.id} voided: ${rc.reason}`);
+        return { ok: false };
+      }
+    }
     const t0 = Date.now(), legs = [];
     for (const l of em.legs) { const asks = await this.freshAsks(l); const f = walk(asks, em.size, l.price); legs.push({ market: l.market, side: l.side, emitted: l.price, best: asks[0]?.[0] ?? null, fillable: f.qty }); }
     const ms = Date.now() - t0, ok = legs.every(l => l.fillable >= 1);
