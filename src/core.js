@@ -178,8 +178,8 @@ export class Core extends DurableObject {
     // fast-moving twins (crypto windows, games likely in play: expected end within 4 h) get Kalshi quotes <= 15 s old
     const fast = x => x.family.startsWith('updown') || (x.exp && x.exp - t < 4 * 3600);
     const crypto = twins.filter(fast).map(x => x.k), games = twins.filter(x => !fast(x)).map(x => x.k);
-    const [kq1, kq2, pq] = await Promise.all([kf.quotes(crypto, 15), kf.quotes(games), pf.quotes(twins.map(x => x.pm))]);
-    const kq = { ...kq1, ...kq2 };
+    const [kq1, kq2, pq1, pq2] = await Promise.all([kf.quotes(crypto, 15), kf.quotes(games), pf.quotes(twins.filter(fast).map(x => x.pm), 15), pf.quotes(twins.filter(x => !fast(x)).map(x => x.pm))]);
+    const kq = { ...kq1, ...kq2 }, pq = { ...pq1, ...pq2 };
     const out = [];
     this.twinView = [];
     for (const tw of twins) {
@@ -197,15 +197,17 @@ export class Core extends DurableObject {
           out.push({ sig: 'XV-ARB', ...base, ...r });
         }
       }
-      // a mid only means something when the book is tight: both spreads must be 6 cents or less
-      if (k.yb > 0 && k.ya > 0 && p.bid > 0 && p.ask > 0 && k.ya - k.yb <= 0.06 + 1e-9 && p.ask - p.bid <= 0.06 + 1e-9) {
+      // a mid only means something when the book is tight (both spreads <= 6 cents) and the two quotes are
+      // near-simultaneous (taken within 20 s of each other); asynchronous quotes on fast markets fake disagreement
+      const skew = Math.abs((k.upd || 0) - (p.t || 0));
+      if (k.yb > 0 && k.ya > 0 && p.bid > 0 && p.ask > 0 && k.ya - k.yb <= 0.06 + 1e-9 && p.ask - p.bid <= 0.06 + 1e-9 && skew <= 20) {
         const km = (k.yb + k.ya) / 2, pm = (p.bid + p.ask) / 2, gap = pm - km;
         if (Math.abs(gap) >= 0.04 && !out.some(o => o.sig === 'XV-ARB' && o.legs[0].market === tw.k)) {
           // buy the cheaper venue's YES-equivalent at its ask
           const leg = gap > 0 ? { venue: 'kalshi', market: tw.k, side: 'yes', price: k.ya, fee: kalshiFee(k.ya, 10, k.mult) }
             : { venue: 'pmus', market: tw.pm, side: tw.inverted ? 'no' : 'yes', price: p.ask, fee: pmFee(p.ask, 10, Math.max(0.11, p0.fee || 0)) };
           out.push({ sig: 'XV-GAP', ...base, legs: [leg], size: 10, cost: +(leg.price * 10 + leg.fee).toFixed(4), modelP: null, edge: null,
-            context: { kMid: +km.toFixed(4), pmMid: +pm.toFixed(4), gap: +gap.toFixed(4), kSpread: +(k.ya - k.yb).toFixed(4), pmSpread: +(p.ask - p.bid).toFixed(4), confidence: tw.confidence } });
+            context: { kMid: +km.toFixed(4), pmMid: +pm.toFixed(4), gap: +gap.toFixed(4), kSpread: +(k.ya - k.yb).toFixed(4), pmSpread: +(p.ask - p.bid).toFixed(4), quoteSkewS: skew, confidence: tw.confidence } });
         }
       }
     }
@@ -417,14 +419,16 @@ export class Core extends DurableObject {
     const rows = this.sql.exec(`SELECT sig, count(*) AS n, sum(status = 'void') AS voided, sum(status = 'resolved') AS resolved, sum(CASE WHEN status = 'resolved' THEN pnl END) AS pnl,
       sum(CASE WHEN status = 'resolved' THEN cost END) AS cost, sum(CASE WHEN status = 'resolved' AND pnl > 0 THEN 1 ELSE 0 END) AS wins,
       min(first_ts) AS since, max(first_ts) AS last, count(DISTINCT event) AS events,
-      count(DISTINCT CASE WHEN status = 'resolved' THEN event END) AS resolved_events FROM emissions GROUP BY sig`).toArray();
+      count(DISTINCT CASE WHEN status = 'resolved' THEN event END) AS resolved_events, ver FROM emissions GROUP BY sig, ver`).toArray();
     // per-event return: sum pnl / sum cost within each event, then the share of events that made money
-    const ev = this.sql.exec(`SELECT sig, event, sum(pnl) AS pnl FROM emissions WHERE status = 'resolved' GROUP BY sig, event`).toArray();
+    const ev = this.sql.exec(`SELECT sig, ver, event, sum(pnl) AS pnl FROM emissions WHERE status = 'resolved' GROUP BY sig, ver, event`).toArray().filter(r => SIGNALS[r.sig] && r.ver === SIGNALS[r.sig].v);
     const evWins = {}; for (const r of ev) { evWins[r.sig] = evWins[r.sig] || [0, 0]; evWins[r.sig][0]++; if (r.pnl > 0) evWins[r.sig][1]++; }
-    const by = Object.fromEntries(rows.map(r => [r.sig, r]));
+    // the record shown is the current version's; earlier versions stay in the ledger and are counted separately
+    const by = {}, prior = {};
+    for (const r of rows) { if (SIGNALS[r.sig] && r.ver === SIGNALS[r.sig].v) by[r.sig] = r; else prior[r.sig] = (prior[r.sig] || 0) + r.n; }
     return signalList().map(s => {
       const r = by[s.id] || { n: 0, resolved: 0, pnl: 0, cost: 0, wins: 0 };
-      return { ...s, forward: { emitted: r.n, voided: r.voided || 0, events: r.events || 0, resolved: r.resolved || 0, resolvedEvents: r.resolved_events || 0,
+      return { ...s, forward: { version: s.v, priorVersionEmissions: prior[s.id] || 0, emitted: r.n, voided: r.voided || 0, events: r.events || 0, resolved: r.resolved || 0, resolvedEvents: r.resolved_events || 0,
         eventsProfitable: (evWins[s.id] || [0, 0])[1], wins: r.wins || 0, pnl: +(r.pnl || 0).toFixed(2), cost: +(r.cost || 0).toFixed(2),
         returnPerDollar: r.cost ? +((r.pnl || 0) / r.cost).toFixed(4) : null, since: r.since || null, last: r.last || null } };
     });
