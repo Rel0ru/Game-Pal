@@ -1,0 +1,126 @@
+{
+  "protocol": {
+    "written": "2026-12-09T23:59Z, before any outcome-conditioned analysis of the HF corpus",
+    "splits": {
+      "discovery": "markets closing before 2025-07-01",
+      "validation": "markets closing 2025-07-01 .. 2025-10-31",
+      "lockbox": "markets closing 2025-11-01 .. 2026-01-29; opened once per hypothesis, after its rule is frozen",
+      "fresh": "markets closing 2026-02-01 onward, pulled from the Kalshi API; and the app's live forward ledger"
+    },
+    "costs": "Kalshi taker fee 0.07*mult*P*(1-P) per contract plus a 1-cent spread penalty on entry (last trade is not the ask); PM US \u0398=0.11 app tier",
+    "weighting": "each event carries weight 1, split across its markets; confidence intervals by bootstrap over events",
+    "multiple_testing": "every test below counts; Holm correction across all registered tests at family-wise 5%",
+    "finding": "a rule that is positive after costs on validation AND lockbox, survives Holm, and has >= 200 independent events in each"
+  },
+  "hypotheses": [
+    {
+      "id": "H001",
+      "name": "Calibration surface",
+      "status": "passed-validation",
+      "claim": "Kalshi last-trade prices are miscalibrated in a way that depends jointly on price level, time to close and category, beyond the single price-only favorite-longshot curve already reported for Kalshi (Burgi, Deng & Whelan 2025).",
+      "test": "Fit the realized YES rate by (price bucket x horizon x category) on discovery with shrinkage toward the price-only curve. On validation, take the side the surface favors when |surface - price| exceeds cost; report return per dollar after costs.",
+      "result": "Surface rule +4.3% per dollar after costs on validation (CI 2.8%..6.2%), Holm pass; by horizon +4.5% (10m), +3.2% (1h), +5.0% (6h, n.s.), +6.5% (1d, n.s.), +0.3% (7d). Lockbox pending."
+    },
+    {
+      "id": "H002",
+      "name": "Taker flow is contrarian",
+      "status": "failed-validation",
+      "claim": "Net taker flow (YES-taker minus NO-taker contracts) over the prior 24h predicts the outcome against its own direction once price is controlled for: aggressive flow overshoots.",
+      "test": "Logistic regression of outcome on logit(price) plus standardized 24h and 1h signed flow, per horizon; out-of-sample log-loss improvement and the return of fading the top flow decile.",
+      "result": "Flow coefficients insignificant once log-odds price is in the model (z = 0.8, -0.8, -0.6 at 1d, 6h, 1h); no log-loss gain. The fade-top-decile rule lost 21% per dollar at 1h, which reflects selling favorites, not flow."
+    },
+    {
+      "id": "H003",
+      "name": "Stale price drift",
+      "status": "passed-validation",
+      "claim": "When the last trade is old relative to the time left, the stale price is biased toward 50% (market forgot to decay), so the favored side is underpriced.",
+      "test": "Within price buckets, compare realized YES rate for age-of-last-trade quintiles; trade the favored side when age is in the top quintile.",
+      "result": "Stale favorite at 1h +2.2% per dollar (CI 1.4%..2.8%), Holm pass; fresh-favorite control +0.5% (n.s.); no effect at 6h or 1d. Lockbox pending."
+    },
+    {
+      "id": "H004",
+      "name": "Short-horizon over-reaction",
+      "status": "mixed-validation",
+      "claim": "The 1h and 24h price change predicts the outcome negatively beyond the current price (over-reaction) in event markets.",
+      "test": "Add (p - p_1h_ago) and (p - p_24h_ago) to the price-only logistic model; out-of-sample improvement and a fade-the-move rule.",
+      "result": "1h momentum coefficient -0.14 (z -4.2): 1h moves partly revert. Trading rule +1.9% per dollar (p 0.0075) fails Holm. Lockbox pending."
+    },
+    {
+      "id": "H005",
+      "name": "Sibling overround mispricing",
+      "status": "registered",
+      "claim": "In mutually exclusive events whose sibling prices sum above 1, the sibling with the largest share of the overround is the most overpriced.",
+      "test": "At each horizon, normalize sibling prices to sum to 1 and compare calibration of raw vs normalized prices; buy NO on the sibling with the largest excess."
+    },
+    {
+      "id": "H006",
+      "name": "Overnight pricing",
+      "status": "failed-validation",
+      "claim": "Prices whose last trade happened between 00:00 and 07:00 ET are less calibrated than daytime prices at the same level.",
+      "test": "Calibration error by hour-of-last-trade within price buckets; trade the calibration-corrected side only for overnight prices.",
+      "result": "Overnight-priced markets: +0.6% per dollar (CI -1.1%..+2.0%), worse than daytime +1.2%."
+    },
+    {
+      "id": "H007",
+      "name": "Round-number anchoring",
+      "status": "failed-validation",
+      "claim": "Prices sitting at 10/20/25/50/75/80/90 cents are anchored: the realized rate deviates from the price more than at neighboring prices.",
+      "test": "Compare |realized - price| at round vs adjacent prices within horizons.",
+      "result": "Mean absolute error at round prices 0.294 vs 0.298 at adjacent prices: no anchoring effect."
+    },
+    {
+      "id": "H008",
+      "name": "Volume surge continuation",
+      "status": "failed-validation",
+      "claim": "An hour whose volume is several times the market's trailing 24h hourly average, with price moving, is informed: the move continues to settlement.",
+      "test": "Condition on vol_1h / (vol_24h/24) >= 4 and the sign of the 1h move; realized rate vs price.",
+      "result": "Following surge moves lost 15% (1d) and 11% (6h) per dollar; at 1h -0.2%. Surges over-react instead (see H013)."
+    },
+    {
+      "id": "H009",
+      "name": "Cross-venue lead-lag",
+      "status": "pending-data",
+      "claim": "For identical contracts on Kalshi and Polymarket US, one venue's quote changes lead the other's by enough to trade after fees.",
+      "test": "Needs synchronized quotes: the app's collector. Granger-style test on 1-minute mid changes; then a paper strategy."
+    },
+    {
+      "id": "H010",
+      "name": "Structural arbitrage frequency",
+      "status": "pending-data",
+      "claim": "Ladder-monotonicity, mutually-exclusive-basket and cross-venue arbitrages appear on Kalshi and Polymarket US often enough, with enough depth, to be worth a small automated strategy after fees.",
+      "test": "Count, size and persistence of each structure in the live ledger; paper fills against fresh order books."
+    },
+    {
+      "id": "H011",
+      "name": "Follow informed taker flow late",
+      "status": "registered",
+      "registered": "2026-12-10 after H002 failed on validation (fading top-decile 24h flow at 1h lost 21% per dollar)",
+      "claim": "Within a price bucket, heavy net taker flow over the prior 24h predicts the outcome in its own direction in the last hours before close.",
+      "test": "Lockbox and fresh data only: within 5-cent price buckets at the 1h horizon, compare the realized YES rate of top-decile positive flow vs bottom-decile; trade rule buys the flow side only where the bucket-adjusted edge beats costs. Revised before any lockbox look: the v1 fade rule was confounded with price level (heavy YES flow sits on favorites)."
+    },
+    {
+      "id": "H012",
+      "name": "Late certainty discount",
+      "status": "registered",
+      "registered": "2026-12-10 after H001's validation breakdown showed the surface edge concentrated at 10m and 1h",
+      "claim": "Near close, prices of outcomes that are close to decided stay too far from 0/1, so buying the favored side at the live ask in the final hour beats costs.",
+      "test": "Live forward ledger with real asks (not last trades), plus lockbox at 10m and 1h horizons; split by category."
+    },
+    {
+      "id": "H013",
+      "name": "Fade volume-surge moves",
+      "status": "registered",
+      "registered": "2026-12-10 after H008 failed in the opposite direction on validation",
+      "claim": "A 1h price move on a volume surge (1h volume >= 4x the trailing hourly average) over-reacts at 6h-1d before close: fading it beats costs.",
+      "test": "Lockbox and fresh data only: buy against the 1h move when the surge condition holds at the 1d and 6h horizons; return after costs, event-clustered bootstrap."
+    },
+    {
+      "id": "H014",
+      "name": "Calibration slope steepens toward close",
+      "status": "observed-validation",
+      "registered": "2026-12-10, from the v1 logistic models (descriptive, not yet a trading rule)",
+      "claim": "The slope of realized outcomes on market log-odds rises as close approaches (1.02 at 1d, 1.04 at 6h, 1.22 at 1h on discovery), i.e. prices become under-confident near expiry.",
+      "test": "Lockbox: re-estimate slope by horizon and category; robustness excluding prices beyond 5/95 cents and excluding sports props, to rule out post-outcome trading."
+    }
+  ]
+}

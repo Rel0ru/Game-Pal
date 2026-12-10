@@ -1,0 +1,24 @@
+name: Deploy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency: { group: deploy, cancel-in-progress: false }
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (SHA-256 repository; actions/checkout cannot fetch it)
+        run: git clone --depth 20 --branch "$REF" "https://github.com/${{ github.repository }}" .
+        env: { REF: "${{ github.head_ref || github.ref_name }}" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node scripts/check.mjs
+      - run: node --test
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4.172.1"
+          # Venue keys and ADMIN_TOKEN are Worker secrets set once with `wrangler secret put`; deploys keep them.
+          command: deploy --var BUILD:${{ github.sha }} --var BUILD_N:${{ github.run_number }}

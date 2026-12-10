@@ -1,0 +1,33 @@
+// Every signal the app can emit. A definition is frozen per version: changing a rule means a new version, and the
+// ledger keeps both. `evidence` names the research result that motivated it; the live ledger is its forward test.
+export const SIGNALS = {
+  'K-LADDER': { v: 1, family: 'structural', speed: 'seconds-minutes', venue: 'Kalshi',
+    title: 'Strike ladder out of order',
+    rule: 'Two "above X" (or "below X") contracts in one event where the less likely strike bids above the more likely strike\'s ask. Buy YES on the likely strike and NO on the unlikely one: the pair pays at least $1.',
+    risk: 'Guaranteed only if both contracts settle on the same value. Quotes can vanish before both legs fill.', evidence: 'H010' },
+  'K-MUTEX-NO': { v: 1, family: 'structural', speed: 'seconds-minutes', venue: 'Kalshi',
+    title: 'Mutually exclusive outcomes overpriced',
+    rule: 'In an event Kalshi marks mutually exclusive, the YES bids (net of NO-side fees) sum above $1. Buy NO on every outcome whose bid beats its fee: at most one can be YES, so a set of k NOs pays at least k - 1.',
+    risk: 'Relies on the exchange\'s mutually-exclusive flag. Legging risk across many markets.', evidence: 'H010' },
+  'K-BRACKET-YES': { v: 1, family: 'structural', speed: 'seconds-minutes', venue: 'Kalshi',
+    title: 'Complete bracket set underpriced',
+    rule: 'An event whose brackets cover the whole line (low tail, contiguous ranges, high tail) costs less than $1 to buy YES on every bracket, fees included. Exactly one pays $1.',
+    risk: 'Depends on the bracket set really being complete; boundary rules are checked from strikes only.', evidence: 'H010' },
+  'XV-ARB': { v: 1, family: 'cross-venue', speed: 'seconds', venue: 'Kalshi + Polymarket US',
+    title: 'Same outcome, two venues, locked profit',
+    rule: 'A Kalshi contract and a Polymarket US contract that pay on the same outcome; buying YES on one and NO on the other costs less than $1 after both venues\' fees (PM at the app tier, Θ = 0.11).',
+    risk: 'Only pairs whose settlement rules were read side by side (NBA, NHL and college basketball moneylines; BTC 15-minute windows) are used. If a game is cancelled or not started within 48 hours, each venue settles at its own fair price, so the lock can break. Funds sit on two venues.', evidence: 'H009/H010' },
+  'XV-GAP': { v: 1, family: 'cross-venue', speed: 'minutes', venue: 'Kalshi + Polymarket US',
+    title: 'Venues disagree on the same outcome',
+    rule: 'Matched contracts whose mid prices differ by 4 cents or more without a locked arbitrage. Records which venue is cheaper; the ledger scores buying the cheaper side at its ask, and which venue was closer at settlement.',
+    risk: 'Directional: no guaranteed payoff. Tests whether one venue systematically leads or is better calibrated.', evidence: 'H009' },
+  'CAL-SURFACE': { v: 1, family: 'research', speed: 'minutes', venue: 'Kalshi',
+    title: 'Calibration surface: near-close mispricing',
+    rule: 'Within 30 minutes (10m bucket) or 3 hours (1h bucket) of close, compare the live ask with the realized YES rate of past markets in the same category, horizon and 5-cent price bucket (frozen model v1). Buy the side whose historical rate beats the ask plus fee by 3 cents or more.',
+    risk: 'Backtested on last-trade prices plus a 1-cent penalty, not on asks: near close the gap between last trade and ask can be wider, so the backtest may overstate the edge. Live asks are the real test. Edge concentrated in Crypto and Financials. Lockbox not yet opened. Fires across whole strike ladders, so emissions are correlated: judge it by distinct events.', evidence: 'H001/H012/H014' },
+  'LATE-FAV': { v: 1, family: 'research', speed: 'minutes', venue: 'Kalshi',
+    title: 'Stale favorite in the last hours',
+    rule: 'Between 20 minutes and 3 hours before close, a contract priced 60 cents or more (or its NO side, when priced 40 or less) whose last trade is older than the 80th-percentile age in history (about 10 hours). Buy the favorite at the ask.',
+    risk: 'Validation +2.2% per dollar after costs, measured on last trades (not asks). By construction the last trade is stale, so the current ask may have moved: this signal is the most exposed to that artifact.', evidence: 'H003' },
+};
+export const signalList = () => Object.entries(SIGNALS).map(([id, s]) => ({ id, ...s }));
