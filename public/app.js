@@ -34,7 +34,7 @@ window.addEventListener('hashchange', () => show(location.hash.slice(1)));
 
 // ---------- Now ----------
 const FAMILIES = { all: 'All', structural: 'Structural', 'cross-venue': 'Cross-venue', research: 'Research' };
-let fam = store.get('fam') || 'all', signalsCache = null;
+let fam = store.get('fam') || 'all', signalsCache = null, showRetired = store.get('showRetired') === '1';
 function recordLine(r) {
   if (!r || !r.emitted) return 'No record yet: first emissions are being logged.';
   const v = r.voided ? ` ${r.voided} voided as not executable on fresh books.` : '';
@@ -52,7 +52,8 @@ function oppCard(o) {
   else if (o.sig === 'XV-GAP') edge = `Kalshi mid ${cents(o.context?.kMid)} vs Polymarket ${cents(o.context?.pmMid)} (gap ${cents(Math.abs(o.context?.gap))})`;
   else if (o.sig === 'LATE-FAV') edge = `Favorite at ${cents(o.context?.mid)}, last trade ${Math.round((o.context?.ageS || 0) / 3600)}h ago`;
   const decide = o.context?.ttc != null ? `decides in ~${until(Math.floor(Date.now() / 1000) + o.context.ttc)}` : `closes in ${until(o.close)}`;
-  return `<article class="card"><div><span class="tag">${esc(def.family || '')}</span><span class="tag">${esc(o.sig)}</span><span class="muted small">${decide}</span></div>
+  const ret = def.status === 'retired' ? `<div class="rec"><span class="tag fail">retired</span> ${esc(def.retiredBecause || '')}</div>` : '';
+  return `<article class="card"><div><span class="tag">${esc(def.family || '')}</span><span class="tag">${esc(o.sig)}</span><span class="muted small">${decide}</span></div>${ret}
     <h3>${esc(o.title || o.event || '')}</h3><div class="small muted">${esc(def.title || '')}</div>
     <ul class="legs">${o.legs.map(legLine).join('')}</ul><div class="small">${edge}</div>
     <div class="rec">Signal record: ${esc(recordLine(o.record))}</div><div class="rec">First seen ${ago(o.firstTs)}${o.cat ? ' · ' + esc(o.cat) : ''}</div></article>`;
@@ -60,13 +61,19 @@ function oppCard(o) {
 async function renderNow() {
   if (!signalsCache) signalsCache = (await api('/api/signals')).signals;
   const d = await api('/api/opps');
-  const famOf = o => (signalsCache.find(s => s.id === o.sig) || {}).family;
-  $('#famChips').innerHTML = Object.entries(FAMILIES).map(([k, v]) => `<button class="chip${k === fam ? ' on' : ''}" data-fam="${k}">${v} (${k === 'all' ? d.list.length : d.list.filter(o => famOf(o) === k).length})</button>`).join('');
-  const list = d.list.filter(o => fam === 'all' || famOf(o) === fam);
+  const def = o => signalsCache.find(s => s.id === o.sig) || {};
+  const retired = d.list.filter(o => def(o).status === 'retired').length;
+  const pool = d.list.filter(o => showRetired || def(o).status !== 'retired');
+  $('#famChips').innerHTML = Object.entries(FAMILIES).map(([k, v]) => `<button class="chip${k === fam ? ' on' : ''}" data-fam="${k}">${v} (${k === 'all' ? pool.length : pool.filter(o => def(o).family === k).length})</button>`).join('') +
+    (retired ? `<button class="chip${showRetired ? ' on' : ''}" data-retired="1">${showRetired ? 'Hide' : 'Show'} retired (${retired})</button>` : '');
+  const list = pool.filter(o => fam === 'all' || def(o).family === fam);
   $('#nowAt').textContent = d.at ? 'updated ' + ago(d.at) : '';
   $('#oppList').innerHTML = list.length ? list.slice(0, 120).map(oppCard).join('') : '<div class="empty">Nothing live right now in this view. The collector checks every minute.</div>';
 }
-$('#famChips').addEventListener('click', e => { const b = e.target.closest('[data-fam]'); if (b) { fam = b.dataset.fam; store.set('fam', fam); renderNow(); } });
+$('#famChips').addEventListener('click', e => {
+  if (e.target.closest('[data-retired]')) { showRetired = !showRetired; store.set('showRetired', showRetired ? '1' : '0'); renderNow(); return; }
+  const b = e.target.closest('[data-fam]'); if (b) { fam = b.dataset.fam; store.set('fam', fam); renderNow(); }
+});
 
 // ---------- Signals ----------
 let research = null;
@@ -77,7 +84,8 @@ async function renderSignals() {
   const hyp = Object.fromEntries((r.registry?.hypotheses || []).map(h => [h.id, h]));
   $('#sigList').innerHTML = s.signals.map(x => {
     const ev = String(x.evidence || '').split('/').map(id => hyp[id.trim()]).filter(Boolean);
-    return `<article class="card"><div><span class="tag">${esc(x.family)}</span><span class="tag">${esc(x.id)} v${x.v}</span><span class="muted small">${esc(x.venue)} · ${esc(x.speed)}</span></div>
+    return `<article class="card"><div><span class="tag ${x.status === 'retired' ? 'fail' : 'pass'}">${esc(x.status || 'live')}</span><span class="tag">${esc(x.family)}</span><span class="tag">${esc(x.id)} v${x.v}</span><span class="muted small">${esc(x.venue)} · ${esc(x.speed)}</span></div>
+      ${x.status === 'retired' ? `<p class="small"><b>Retired:</b> ${esc(x.retiredBecause || '')}</p>` : ''}
       <h3>${esc(x.title)}</h3><p class="small">${esc(x.rule)}</p><p class="small muted">Risk: ${esc(x.risk)}</p>
       <div class="kv"><span>Forward record</span><span>${esc(recordLine(x.forward))}</span></div>
       ${ev.map(h => `<div class="kv"><span>Evidence ${esc(h.id)}</span><span><span class="tag ${statusClass(h.status)}">${esc(h.status)}</span></span></div><p class="small muted">${esc(h.result || h.claim)}</p>`).join('')}
@@ -101,7 +109,20 @@ async function renderResearch() {
   const counts = {}; for (const h of r.registry.hypotheses) { const k = h.status.split('-')[0]; counts[k] = (counts[k] || 0) + 1; }
   $('#hypChips').innerHTML = ['all', ...Object.keys(counts)].map(k => `<button class="chip${k === hypFilter ? ' on' : ''}" data-h="${k}">${k} (${k === 'all' ? r.registry.hypotheses.length : counts[k]})</button>`).join('');
   $('#hypList').innerHTML = r.registry.hypotheses.filter(h => hypFilter === 'all' || h.status.startsWith(hypFilter)).map(h => `<article class="card"><div><span class="tag">${esc(h.id)}</span><span class="tag ${statusClass(h.status)}">${esc(h.status)}</span></div>
-    <h3>${esc(h.name)}</h3><p class="small">${esc(h.claim)}</p>${h.result ? `<p class="small"><b>Result:</b> ${esc(h.result)}</p>` : ''}<p class="small muted">Test: ${esc(h.test)}</p></article>`).join('');
+    <h3>${esc(h.name)}</h3><p class="small">${esc(h.claim)}</p>${h.result ? `<p class="small"><b>Result:</b> ${esc(h.result)}</p>` : ''}<p class="small muted">Test: ${esc(h.test)}</p>
+    ${h.novelty ? `<p class="small muted">${esc(h.novelty)}</p>` : ''}${(h.literature || []).map(l => `<div class="small"><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.title)}</a></div>`).join('')}</article>`).join('');
+  const v2 = r.study_v2;
+  if (v2) {
+    const cell = x => x && x.mean != null ? `<span class="${x.mean > 0 ? 'pos' : 'neg'}">${pct(x.mean)}</span> <span class="muted">(${pct(x.lo)} … ${pct(x.hi)}, ${x.events} ev.)</span>` : '<span class="muted">too few</span>';
+    $('#v2').innerHTML = `<h2>Execution test: re-priced at the real ask</h2><p class="note">${esc((r.registry.protocol.lessons || [])[0] || '')}</p>
+      <div class="tablewrap"><table><thead><tr><th>Split</th><th>Horizon</th><th>Rule</th><th class="num">Quoted / sampled</th><th class="num">Ask − last (median)</th><th>Last + 1¢</th><th>At real ask</th></tr></thead><tbody>
+      ${v2.ask_repricing.map(o => `<tr><td>${esc(o.split)}</td><td>${esc(o.h)}</td><td>${esc(o.rule)}</td><td class="num">${o.with_quote} / ${o.sampled}</td><td class="num">${o.ask_minus_last_cents_median ?? '—'}¢</td><td class="small">${cell(o.last_plus_1c)}</td><td class="small">${cell(o.at_real_ask)}</td></tr>`).join('')}</tbody></table></div>
+      <h2>Lockbox (opened once, frozen rules, last + 1¢)</h2><div class="tablewrap"><table><thead><tr><th>Hypothesis</th><th>Rule</th><th>Return per $</th></tr></thead><tbody>
+      ${v2.lockbox.filter(x => x.mean != null).map(x => `<tr><td>${esc(x.id)}</td><td>${esc(x.rule)}</td><td class="small">${cell(x)}</td></tr>`).join('')}</tbody></table></div>
+      <h2>Calibration slope by horizon</h2><p class="note">Logistic slope of outcomes on market log-odds (1 = calibrated, above 1 = under-confident), from last trades.</p>
+      <div class="tablewrap"><table><thead><tr><th>Split</th><th class="num">1d</th><th class="num">6h</th><th class="num">1h</th><th class="num">10m</th></tr></thead><tbody>
+      ${['disc', 'val', 'lock'].map(sp => `<tr><td>${sp}</td>${['1d', '6h', '1h', '10m'].map(h => { const x = v2.slopes.find(z => z.split === sp && z.h === h); return `<td class="num">${x ? x.slope.toFixed(2) + ' ± ' + x.se.toFixed(2) : '—'}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>`;
+  }
   const tests = r.tests || [];
   $('#testTable').innerHTML = `<p class="note">${tests.filter(t => !t.exploratory).length} registered tests and ${tests.filter(t => t.exploratory).length} exploratory breakdowns on the validation split; return per dollar after costs, 95% interval from an event-clustered bootstrap. Exploratory rows do not count as evidence.</p>
     <div class="tablewrap"><table><thead><tr><th>Test</th><th>Rule</th><th class="num">Trades</th><th class="num">Return/$</th><th class="num">95% CI</th><th>Holm</th></tr></thead><tbody>${tests.map(t => `<tr><td>${esc(t.id)}</td><td>${esc(t.label)}</td><td class="num">${t.trades ?? ''}</td>

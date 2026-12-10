@@ -1,0 +1,529 @@
+{
+ "generated": "2026-12-10T01:36:53.476946+00:00",
+ "taker_check": [
+  {
+   "split": "val",
+   "h": "10m",
+   "subset": "all (last + 1c)",
+   "mean": 0.0489,
+   "lo": 0.0421,
+   "hi": 0.0587,
+   "p_one_sided": 0.002,
+   "events": 16099,
+   "trades": 57167
+  },
+  {
+   "split": "val",
+   "h": "10m",
+   "subset": "last trade at our side (entry = last)",
+   "mean": 0.0479,
+   "lo": 0.0269,
+   "hi": 0.082,
+   "p_one_sided": 0.002,
+   "events": 12051,
+   "trades": 26457
+  },
+  {
+   "split": "val",
+   "h": "10m",
+   "subset": "last trade at the other side (last + 1c)",
+   "mean": 0.0665,
+   "lo": 0.06,
+   "hi": 0.0719,
+   "p_one_sided": 0.002,
+   "events": 12901,
+   "trades": 30710
+  },
+  {
+   "split": "val",
+   "h": "1h",
+   "subset": "all (last + 1c)",
+   "mean": 0.0168,
+   "lo": -0.0105,
+   "hi": 0.0479,
+   "p_one_sided": 0.114,
+   "events": 9489,
+   "trades": 27077
+  },
+  {
+   "split": "val",
+   "h": "1h",
+   "subset": "last trade at our side (entry = last)",
+   "mean": 0.0607,
+   "lo": -0.0317,
+   "hi": 0.2153,
+   "p_one_sided": 0.146,
+   "events": 5277,
+   "trades": 10240
+  },
+  {
+   "split": "val",
+   "h": "1h",
+   "subset": "last trade at the other side (last + 1c)",
+   "mean": 0.0275,
+   "lo": 0.0035,
+   "hi": 0.0618,
+   "p_one_sided": 0.008,
+   "events": 7701,
+   "trades": 16837
+  },
+  {
+   "split": "lock",
+   "h": "10m",
+   "subset": "all (last + 1c)",
+   "mean": 0.0321,
+   "lo": 0.0269,
+   "hi": 0.0373,
+   "p_one_sided": 0.002,
+   "events": 34854,
+   "trades": 111895
+  },
+  {
+   "split": "lock",
+   "h": "10m",
+   "subset": "last trade at our side (entry = last)",
+   "mean": -0.0116,
+   "lo": -0.019,
+   "hi": -0.0031,
+   "p_one_sided": 0.994,
+   "events": 23408,
+   "trades": 47648
+  },
+  {
+   "split": "lock",
+   "h": "10m",
+   "subset": "last trade at the other side (last + 1c)",
+   "mean": 0.0805,
+   "lo": 0.0732,
+   "hi": 0.087,
+   "p_one_sided": 0.002,
+   "events": 23775,
+   "trades": 64247
+  },
+  {
+   "split": "lock",
+   "h": "1h",
+   "subset": "all (last + 1c)",
+   "mean": 0.0302,
+   "lo": 0.0169,
+   "hi": 0.0437,
+   "p_one_sided": 0.002,
+   "events": 24483,
+   "trades": 83715
+  },
+  {
+   "split": "lock",
+   "h": "1h",
+   "subset": "last trade at our side (entry = last)",
+   "mean": -0.0288,
+   "lo": -0.0477,
+   "hi": -0.0089,
+   "p_one_sided": 0.994,
+   "events": 14554,
+   "trades": 30853
+  },
+  {
+   "split": "lock",
+   "h": "1h",
+   "subset": "last trade at the other side (last + 1c)",
+   "mean": 0.0783,
+   "lo": 0.0615,
+   "hi": 0.0971,
+   "p_one_sided": 0.002,
+   "events": 20129,
+   "trades": 52862
+  }
+ ],
+ "ask_repricing": [
+  {
+   "split": "val",
+   "h": "10m",
+   "rule": "surface",
+   "sampled": 900,
+   "with_quote": 427,
+   "ask_minus_last_cents_median": 3.0,
+   "share_ask_at_or_above_99c": 0.089,
+   "last_plus_1c": {
+    "mean": 0.0046,
+    "lo": -0.0533,
+    "hi": 0.0573,
+    "p_one_sided": 0.444,
+    "events": 423,
+    "trades": 427
+   },
+   "at_real_ask": {
+    "mean": -0.0306,
+    "lo": -0.0844,
+    "hi": 0.0163,
+    "p_one_sided": 0.892,
+    "events": 423,
+    "trades": 427
+   },
+   "at_real_ask_ex97": {
+    "mean": -0.0351,
+    "lo": -0.099,
+    "hi": 0.0285,
+    "p_one_sided": 0.842,
+    "events": 313,
+    "trades": 314
+   }
+  },
+  {
+   "split": "val",
+   "h": "1h",
+   "rule": "surface",
+   "sampled": 900,
+   "with_quote": 528,
+   "ask_minus_last_cents_median": 2.0,
+   "share_ask_at_or_above_99c": 0.112,
+   "last_plus_1c": {
+    "mean": -0.0162,
+    "lo": -0.0925,
+    "hi": 0.0533,
+    "p_one_sided": 0.676,
+    "events": 502,
+    "trades": 528
+   },
+   "at_real_ask": {
+    "mean": -0.0558,
+    "lo": -0.1244,
+    "hi": 0.0088,
+    "p_one_sided": 0.962,
+    "events": 502,
+    "trades": 528
+   },
+   "at_real_ask_ex97": {
+    "mean": -0.0535,
+    "lo": -0.1257,
+    "hi": 0.0221,
+    "p_one_sided": 0.914,
+    "events": 404,
+    "trades": 422
+   }
+  },
+  {
+   "split": "val",
+   "h": "1h",
+   "rule": "stale",
+   "sampled": 500,
+   "with_quote": 17,
+   "ask_minus_last_cents_median": 2.0,
+   "share_ask_at_or_above_99c": 0.176,
+   "last_plus_1c": {
+    "n": 17,
+    "note": "too few"
+   },
+   "at_real_ask": {
+    "n": 17,
+    "note": "too few"
+   },
+   "at_real_ask_ex97": {
+    "n": 9,
+    "note": "too few"
+   }
+  },
+  {
+   "split": "lock",
+   "h": "10m",
+   "rule": "surface",
+   "sampled": 900,
+   "with_quote": 292,
+   "ask_minus_last_cents_median": 2.0,
+   "share_ask_at_or_above_99c": 0.082,
+   "last_plus_1c": {
+    "mean": -0.0353,
+    "lo": -0.1545,
+    "hi": 0.057,
+    "p_one_sided": 0.756,
+    "events": 288,
+    "trades": 292
+   },
+   "at_real_ask": {
+    "mean": -0.0826,
+    "lo": -0.1875,
+    "hi": 0.0204,
+    "p_one_sided": 0.95,
+    "events": 288,
+    "trades": 292
+   },
+   "at_real_ask_ex97": {
+    "mean": -0.0937,
+    "lo": -0.2083,
+    "hi": 0.0138,
+    "p_one_sided": 0.952,
+    "events": 231,
+    "trades": 235
+   }
+  },
+  {
+   "split": "lock",
+   "h": "1h",
+   "rule": "surface",
+   "sampled": 900,
+   "with_quote": 564,
+   "ask_minus_last_cents_median": 3.0,
+   "share_ask_at_or_above_99c": 0.073,
+   "last_plus_1c": {
+    "mean": -0.0078,
+    "lo": -0.1205,
+    "hi": 0.1498,
+    "p_one_sided": 0.564,
+    "events": 551,
+    "trades": 564
+   },
+   "at_real_ask": {
+    "mean": -0.0829,
+    "lo": -0.1794,
+    "hi": 0.0468,
+    "p_one_sided": 0.922,
+    "events": 551,
+    "trades": 564
+   },
+   "at_real_ask_ex97": {
+    "mean": -0.0609,
+    "lo": -0.1775,
+    "hi": 0.0835,
+    "p_one_sided": 0.854,
+    "events": 425,
+    "trades": 430
+   }
+  },
+  {
+   "split": "lock",
+   "h": "1h",
+   "rule": "stale",
+   "sampled": 500,
+   "with_quote": 35,
+   "ask_minus_last_cents_median": 14.0,
+   "share_ask_at_or_above_99c": 0.314,
+   "last_plus_1c": {
+    "mean": -0.0454,
+    "lo": -0.3056,
+    "hi": 0.1541,
+    "p_one_sided": 0.626,
+    "events": 34,
+    "trades": 35
+   },
+   "at_real_ask": {
+    "mean": -0.1756,
+    "lo": -0.3825,
+    "hi": -0.017,
+    "p_one_sided": 0.99,
+    "events": 34,
+    "trades": 35
+   },
+   "at_real_ask_ex97": {
+    "n": 16,
+    "note": "too few"
+   }
+  }
+ ],
+ "lockbox": [
+  {
+   "id": "H001",
+   "rule": "CAL-SURFACE v1 at 10m",
+   "mean": 0.0321,
+   "lo": 0.0269,
+   "hi": 0.0376,
+   "p_one_sided": 0.002,
+   "events": 34854,
+   "trades": 111895
+  },
+  {
+   "id": "H001",
+   "rule": "CAL-SURFACE v1 at 1h",
+   "mean": 0.0302,
+   "lo": 0.0177,
+   "hi": 0.0435,
+   "p_one_sided": 0.002,
+   "events": 24483,
+   "trades": 83715
+  },
+  {
+   "id": "H001",
+   "rule": "CAL-SURFACE v1 at 6h",
+   "mean": 0.2342,
+   "lo": 0.1695,
+   "hi": 0.2939,
+   "p_one_sided": 0.002,
+   "events": 18777,
+   "trades": 45287
+  },
+  {
+   "id": "H001",
+   "rule": "CAL-SURFACE v1 at 1d",
+   "mean": 0.3043,
+   "lo": 0.2258,
+   "hi": 0.3824,
+   "p_one_sided": 0.002,
+   "events": 10275,
+   "trades": 24816
+  },
+  {
+   "id": "H003",
+   "rule": "stale favorite at 1h",
+   "mean": -0.0075,
+   "lo": -0.0184,
+   "hi": 0.0027,
+   "p_one_sided": 0.926,
+   "events": 3032,
+   "trades": 10402
+  },
+  {
+   "id": "H004",
+   "rule": "fade a 1h move of more than 5c, at 1h",
+   "mean": -0.098,
+   "lo": -0.1307,
+   "hi": -0.065,
+   "p_one_sided": 1.0,
+   "events": 22291,
+   "trades": 74393
+  },
+  {
+   "id": "H011",
+   "rule": "follow top/bottom-decile 24h flow at 1h",
+   "mean": -0.1696,
+   "lo": -0.2072,
+   "hi": -0.1317,
+   "p_one_sided": 1.0,
+   "events": 13309,
+   "trades": 36945
+  },
+  {
+   "id": "H011-detail",
+   "rule": "realized minus price: heavy YES flow rows vs heavy NO flow rows",
+   "yes_flow_excess": -0.04820936446957335,
+   "no_flow_excess": -0.008947241319335119
+  },
+  {
+   "id": "H013",
+   "rule": "fade a surge move at 1d",
+   "mean": -0.0736,
+   "lo": -0.1572,
+   "hi": 0.0234,
+   "p_one_sided": 0.93,
+   "events": 1398,
+   "trades": 2153
+  },
+  {
+   "id": "H013",
+   "rule": "fade a surge move at 6h",
+   "mean": -0.0241,
+   "lo": -0.1053,
+   "hi": 0.0626,
+   "p_one_sided": 0.764,
+   "events": 4304,
+   "trades": 7303
+  }
+ ],
+ "slopes": [
+  {
+   "split": "disc",
+   "h": "1d",
+   "slope": 1.019,
+   "se": 0.019,
+   "slope_5_95": 1.01,
+   "se_5_95": 0.023,
+   "n": 56655
+  },
+  {
+   "split": "disc",
+   "h": "6h",
+   "slope": 1.039,
+   "se": 0.015,
+   "slope_5_95": 1.0,
+   "se_5_95": 0.02,
+   "n": 93593
+  },
+  {
+   "split": "disc",
+   "h": "1h",
+   "slope": 1.219,
+   "se": 0.018,
+   "slope_5_95": 1.228,
+   "se_5_95": 0.024,
+   "n": 101498
+  },
+  {
+   "split": "disc",
+   "h": "10m",
+   "slope": 1.227,
+   "se": 0.014,
+   "slope_5_95": 1.241,
+   "se_5_95": 0.018,
+   "n": 161022
+  },
+  {
+   "split": "val",
+   "h": "1d",
+   "slope": 0.997,
+   "se": 0.027,
+   "slope_5_95": 1.008,
+   "se_5_95": 0.031,
+   "n": 32667
+  },
+  {
+   "split": "val",
+   "h": "6h",
+   "slope": 1.008,
+   "se": 0.022,
+   "slope_5_95": 1.003,
+   "se_5_95": 0.026,
+   "n": 53134
+  },
+  {
+   "split": "val",
+   "h": "1h",
+   "slope": 1.109,
+   "se": 0.021,
+   "slope_5_95": 1.153,
+   "se_5_95": 0.027,
+   "n": 59922
+  },
+  {
+   "split": "val",
+   "h": "10m",
+   "slope": 1.322,
+   "se": 0.02,
+   "slope_5_95": 1.372,
+   "se_5_95": 0.025,
+   "n": 107978
+  },
+  {
+   "split": "lock",
+   "h": "1d",
+   "slope": 0.87,
+   "se": 0.016,
+   "slope_5_95": 0.912,
+   "se_5_95": 0.019,
+   "n": 62519
+  },
+  {
+   "split": "lock",
+   "h": "6h",
+   "slope": 0.93,
+   "se": 0.013,
+   "slope_5_95": 0.982,
+   "se_5_95": 0.016,
+   "n": 133664
+  },
+  {
+   "split": "lock",
+   "h": "1h",
+   "slope": 0.944,
+   "se": 0.011,
+   "slope_5_95": 1.039,
+   "se_5_95": 0.016,
+   "n": 189844
+  },
+  {
+   "split": "lock",
+   "h": "10m",
+   "slope": 1.135,
+   "se": 0.011,
+   "slope_5_95": 1.222,
+   "se_5_95": 0.015,
+   "n": 266528
+  }
+ ]
+}

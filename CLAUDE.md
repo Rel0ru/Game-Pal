@@ -38,5 +38,8 @@ research protocol and architecture; this file has what a session needs to work o
   except settlement fields and persistence counters.
 - Research: hypotheses go into `research/registry.json` before the test runs; the lockbox split (Nov 2025 – Jan 2026)
   is opened once per frozen rule. Failed tests stay in the registry and in the app.
+- AI checks: `src/ai.js` (rules entailment) prefers the VM bridge (`bridge/`, Worker secrets `BRIDGE_URL`,
+  `BRIDGE_SECRET`) and falls back to Workers AI `gpt-oss-120b`. The bridge spawns the claude CLI on untrusted venue
+  text: any change to `bridge/lockdown.js` or its prompt must be followed by the canary in `bridge/README.md`.
 - Live trading: not built. Requires a Kalshi trading key and the owner's explicit approval before any strategy leaves
   paper mode; risk limits and the kill switch in `src/risk.js` apply to every mode.

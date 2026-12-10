@@ -6,11 +6,14 @@ from pathlib import Path
 R = Path(__file__).parent
 reg = json.load(open(R / "registry.json"))
 study = json.load(open(R / "results" / "study_v1.json"))
+v2p = R / "results" / "study_v2.json"
+study_v2 = json.load(open(v2p)) if v2p.exists() else None
 latest = {
     "published": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
     "data": "Kalshi public trades and settlements (HF TrevorJS/kalshi-trades, CC-BY-4.0; 154.5M trades 2021-06..2026-01), point-in-time features at 7d/1d/6h/1h/10m before close",
     "registry": reg, "tests": study["tests"], "registered_test_count": study.get("registered_test_count"),
     "calibration": study["calibration_by_horizon"], "models": study.get("models"), "round_numbers": study.get("round_numbers"), "rows": study.get("rows"),
+    "study_v2": study_v2,
 }
 out = R / "results" / "latest.json"; json.dump(latest, open(out, "w"))
 mode = "--local" if "--local" in sys.argv else "--remote"

@@ -40,14 +40,29 @@ taker fee plus a one-cent spread penalty. Events are weighted equally and confid
 event-clustered bootstrap; all registered tests are Holm-corrected together. The live ledger is the final,
 forward-only test.
 
-First results (validation split, see the Research tab for all of them):
+Results so far (the Research tab has every test, including the failures):
 
-- Prices become under-confident near close: the slope of outcomes on market log-odds rises from 1.02 one day out to
-  1.22 one hour out. A calibration surface by category, horizon and price earns +4.3% per dollar after costs, entirely
-  in the last hour and in Crypto and Financials. It is live as CAL-SURFACE, scored on real asks.
-- Stale favorites in the last hour: +2.2% per dollar; fresh favorites at the same prices earn nothing.
-- Did not hold: contrarian taker flow, overnight mispricing, round-number anchoring, volume-surge continuation
-  (surge moves reverse instead, registered as H013 for the lockbox).
+- **The near-close calibration edge did not survive real execution.** On validation, a calibration surface by
+  category, horizon and price earned +4.3% per dollar priced at last trade + 1 cent, and the lockbox repeated it
+  (+3%). Re-priced at the real ask from Kalshi's 1-minute candles, it lost 3–8% per dollar on both splits. Median
+  asks sit 2–3 cents above the last trade near close, half the sampled entries had no quote at all, and the apparent
+  profit came from rows whose last trade hit the bid (bid-ask bounce). Horizon-dependent calibration itself is
+  already in the literature (Le 2026; Moshrefi 2026); the negative execution result is this project's addition.
+- Stale favorites, fading 1h moves, following or fading taker flow, round-number anchoring, overnight pricing and
+  volume surges all failed on validation or the lockbox.
+- Prices are under-confident 10 minutes before close in all three periods (slope 1.23 / 1.32 / 1.14), but not in a
+  way that can be bought at the ask.
+- What remains live: guaranteed-payoff structures (strike ladders, mutually exclusive baskets, complete brackets,
+  cross-venue locks), each verified on fresh order books and by an AI reading of the contracts' rules before it
+  counts, plus venue disagreement between Kalshi and Polymarket US. The app archives per-minute twin quotes for the
+  lead-lag study (H016).
+
+## AI steps
+
+- Rules entailment (`src/ai.js`): before a ladder signal counts, an AI reads both contracts' settlement rules and must
+  agree that the unlikely contract's YES implies the likely one's. Name-match cross-venue pairs get the same reading of
+  Kalshi's rules against the Polymarket US description. Runs on Workers AI (`gpt-oss-120b`), or on Claude through
+  the owner's VM bridge (`bridge/`) when it is installed.
 
 ## Architecture
 
