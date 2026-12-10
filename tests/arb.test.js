@@ -46,6 +46,19 @@ test('ladder violation on above-X strikes', () => {
   assert.ok(v[0].edge > 0);
 });
 
+test('ladder: different underlyings in one event are separate ladders', () => {
+  const ms = [
+    { t: 'KXNCAAMBSPREAD-26DEC09WVUPITT-PITT3', st: 'greater', fl: 3.5, yb: 0.0, ya: 0.01, yas: 50 },
+    { t: 'KXNCAAMBSPREAD-26DEC09WVUPITT-WVU4', st: 'greater', fl: 4.5, yb: 0.96, ya: 0.97, ybs: 50 },
+  ];
+  assert.equal(ladderViolations(ms, { n: 10 }).length, 0);
+});
+
+test('ladder: different players (same numeric suffix shape) are separate ladders', () => {
+  const ms = [{ t: 'E-20', u: '|p=a|a: +', st: 'greater', fl: 19.5, yb: 0, ya: 0.07, yas: 50 }, { t: 'E-25', u: '|p=b|b: +', st: 'greater', fl: 24.5, yb: 0.81, ya: 0.83, ybs: 50 }];
+  assert.equal(ladderViolations(ms, { n: 10 }).length, 0);
+});
+
 test('ladder violation on below-X strikes', () => {
   const ms = [{ t: 'B50', st: 'less', cap: 50, yb: 0.50, ya: 0.52 }, { t: 'B55', st: 'less', cap: 55, yb: 0.40, ya: 0.42 }];
   const v = ladderViolations(ms, { n: 10 });
@@ -57,6 +70,18 @@ test('cross venue picks the profitable direction', () => {
   const r = crossVenue({ t: 'K', yb: 0.40, ya: 0.42, ybs: 100, yas: 100 }, { slug: 'P', bid: 0.55, ask: 0.57, bs: 100, as: 100 }, { n: 10 });
   assert.equal(r.length, 1); assert.equal(r[0].dir, 'k_yes_pm_no');
   assert.equal(crossVenue({ t: 'K', yb: 0.50, ya: 0.52 }, { slug: 'P', bid: 0.50, ask: 0.52 }).length, 0);
+});
+
+test('exact-value markets mislabeled as "less" are not thresholds', () => {
+  const ms = [{ t: 'S-5.0', st: 'less', fl: 5, cap: 5, yb: 0.67, ya: 0.72, ybs: 19, yas: 195 }, { t: 'S-6.0', st: 'less', fl: 6, cap: 6, yb: 0.01, ya: 0.02, ybs: 1, yas: 252 }];
+  assert.equal(ladderViolations(ms, { n: 10 }).length, 0);
+});
+
+test('integer partition with exact values and tails is complete', () => {
+  const ms = [{ st: 'less', cap: 2 }, ...[2, 3, 4, 5, 6, 7, 8, 9].map(n => ({ st: 'exact', fl: n, cap: n })), { st: 'greater', fl: 9 }];
+  assert.equal(isCompleteBracketSet(ms), true);
+  const gap = ms.filter(m => m.fl !== 5);           // drop "exactly 5": no longer a partition
+  assert.equal(isCompleteBracketSet(gap), false);
 });
 
 test('complete bracket set detection', () => {

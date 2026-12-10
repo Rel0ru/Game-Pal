@@ -3,8 +3,9 @@
 //    (game moneylines, asset up/down windows) and a count per category
 //  - quote poll (every 60 s): best bid/offer for the slugs the Core object asks for (twins), via the public gateway
 import { DurableObject } from 'cloudflare:workers';
-import { Poly, compactPmMarket, parseBbo } from '../venues/pmus.js';
+import { Poly, compactPmMarket, parseBook } from '../venues/pmus.js';
 import { nowS } from '../lib/util.js';
+import { blobTable, saveBlob, loadBlob } from '../lib/blob.js';
 
 export class PolyFeed extends DurableObject {
   constructor(ctx, env) {
@@ -16,6 +17,14 @@ export class PolyFeed extends DurableObject {
     this.want = new Set();         // slugs to poll
     this.st = { boot: Date.now(), catalogAt: 0, catalogCount: 0, categories: {}, quotesAt: 0, quoteErrors: 0, errors: [], tasks: {} };
     this.busy = false;
+    blobTable(ctx.storage.sql);
+    ctx.blockConcurrencyWhile(async () => {
+      try {
+        const c = await loadBlob(ctx.storage.sql, 'catalog');
+        if (c) { this.moneylines = new Map(c.v.moneylines.map(m => [m.slug, m])); this.assets = new Map(c.v.assets.map(m => [m.slug, m])); Object.assign(this.st, c.v.st || {}); this.st.catalogAt = c.at; this.st.restored = true; }
+        const w = await loadBlob(ctx.storage.sql, 'want'); if (w) this.want = new Set(w.v);
+      } catch (e) { this.err('restore', e); }
+    });
   }
   err(where, e) { this.st.errors.unshift({ at: new Date().toISOString(), where, msg: String(e?.message || e).slice(0, 300) }); this.st.errors.length = Math.min(this.st.errors.length, 20); }
   async kick() { const a = await this.ctx.storage.getAlarm(); if (!a) await this.ctx.storage.setAlarm(Date.now() + 1000); return true; }
@@ -32,24 +41,27 @@ export class PolyFeed extends DurableObject {
       await run('quotes', () => this.pollQuotes());
     } finally { this.busy = false; }
   }
+  // Only the families used for matching are fetched (server-side filters): game moneylines and crypto markets.
   async sweepCatalog() {
-    const ml = new Map(), as = new Map(), cats = {}; let n = 0;
-    for await (const page of this.p.pages('/v1/markets', 'markets', { active: 'true', closed: 'false' })) {
-      for (const m of page) {
-        n++; cats[m.category] = (cats[m.category] || 0) + 1;
-        const c = compactPmMarket(m);
-        if (m.slug.startsWith('aec-') && c.type === 'SPORTS_MARKET_TYPE_MONEYLINE') ml.set(c.slug, c);
-        else if (c.asset) as.set(c.slug, c);
+    const ml = new Map(), as = new Map(); let n = 0;
+    for (const filter of [{ marketTypes: 'moneyline' }, { categories: 'crypto' }]) {
+      for await (const page of this.p.pages('/v1/markets', 'markets', { active: 'true', closed: 'false', ...filter })) {
+        for (const m of page) {
+          n++; const c = compactPmMarket(m);
+          if (m.slug.startsWith('aec-') && c.type === 'SPORTS_MARKET_TYPE_MONEYLINE') ml.set(c.slug, c);
+          else if (c.asset) as.set(c.slug, c);
+        }
       }
     }
     this.moneylines = ml; this.assets = as;
-    Object.assign(this.st, { catalogAt: nowS(), catalogCount: n, categories: cats, moneylines: ml.size, assets: as.size });
+    Object.assign(this.st, { catalogAt: nowS(), catalogCount: n, moneylines: ml.size, assets: as.size, restored: false });
+    await saveBlob(this.ctx.storage.sql, 'catalog', { moneylines: [...ml.values()], assets: [...as.values()], st: { catalogCount: n, moneylines: ml.size, assets: as.size } });
   }
   async pollQuotes() {
     const slugs = [...this.want];
     let errs = 0;
     const one = async slug => {
-      try { const b = await this.p.get(`/v1/markets/${slug}/bbo`, {}, { fresh: true }); const q = parseBbo(b); if (q) this.quotesBySlug.set(slug, q); else this.quotesBySlug.delete(slug); }
+      try { const b = await this.p.get(`/v1/markets/${slug}/book`, {}, { fresh: true }); const q = parseBook(b); if (q) { delete q.bids; delete q.asks; this.quotesBySlug.set(slug, q); } else this.quotesBySlug.delete(slug); }
       catch (e) { errs++; }
     };
     for (let i = 0; i < slugs.length; i += 6) await Promise.all(slugs.slice(i, i + 6).map(one));
@@ -59,7 +71,11 @@ export class PolyFeed extends DurableObject {
   // ---- RPC ----
   status() { return { ...this.st, signed: this.p.signed, http: this.p.stats, want: this.want.size, quotes: this.quotesBySlug.size }; }
   games() { return [...this.moneylines.values()]; }
-  setWanted(slugs) { this.want = new Set(slugs.slice(0, 400)); return this.want.size; }
+  async setWanted(slugs) {
+    const next = new Set(slugs.slice(0, 400)), changed = next.size !== this.want.size || [...next].some(x => !this.want.has(x));
+    this.want = next; if (changed) await saveBlob(this.ctx.storage.sql, 'want', [...next]);
+    return this.want.size;
+  }
   quotes(slugs) { const o = {}; for (const s of slugs) { const q = this.quotesBySlug.get(s); if (q) o[s] = q; } return o; }
   async market(slug) { return this.p.get('/v1/market/slug/' + slug, {}, { fresh: true }); }
   async book(slug) { return this.p.get(`/v1/markets/${slug}/book`, {}, { fresh: true }); }

@@ -9,6 +9,7 @@ import { Kalshi, compactMarket } from '../venues/kalshi.js';
 import { mutexNoBasket, exhaustiveYesBasket, ladderViolations, isCompleteBracketSet } from '../signals/arb.js';
 import { kalshiEventDate, LEAGUES } from '../match.js';
 import { nowS } from '../lib/util.js';
+import { blobTable, saveBlob, loadBlob } from '../lib/blob.js';
 
 const HOT_S = 48 * 3600;
 const ARCHIVE_EVERY = 600;
@@ -26,6 +27,16 @@ export class KalshiFeed extends DurableObject {
     this.tape = { lastTs: nowS() - 120, seen: new Set(), buf: [], bufFrom: nowS(), lastArchive: nowS(), total: 0 };
     this.st = { boot: Date.now(), hotAt: 0, universeAt: 0, seriesAt: 0, tapeAt: 0, hotCount: 0, universeEvents: 0, universeMarkets: 0, errors: [], tasks: {} };
     this.busy = false;
+    blobTable(ctx.storage.sql);
+    ctx.blockConcurrencyWhile(async () => {
+      try {
+        const u = await loadBlob(ctx.storage.sql, 'universe');
+        if (u) {
+          this.eventMeta = new Map(u.v.events.map(e => [e.e, e])); this.series = new Map(u.v.series);
+          this.opps.universe = u.v.opps; Object.assign(this.st, u.v.st); this.st.restored = true;
+        }
+      } catch (e) { this.err('restore', e); }
+    });
   }
 
   err(where, e) { this.st.errors.unshift({ at: new Date().toISOString(), where, msg: String(e?.message || e).slice(0, 300) }); this.st.errors.length = Math.min(this.st.errors.length, 20); }
@@ -99,6 +110,7 @@ export class KalshiFeed extends DurableObject {
 
   async sweepUniverse() {
     const t = nowS(); let events = 0, markets = 0; const opps = [];
+    const prev = this.eventMeta; this.eventMeta = new Map();   // rebuilt from open events only
     for await (const page of this.k.pages('/events', 'events', { status: 'open', with_nested_markets: true, limit: 200 }, 200)) {
       const by = new Map();
       for (const e of page) {
@@ -111,6 +123,10 @@ export class KalshiFeed extends DurableObject {
     }
     // drop metadata for events that are no longer open and not hot
     this.opps.universe = opps; this.st.universeAt = t; this.st.universeEvents = events; this.st.universeMarkets = markets;
+    // keep metadata only for open events, then persist what a restart would otherwise have to re-scan
+    for (const m of this.hot.values()) if (!this.eventMeta.has(m.e) && prev.has(m.e)) this.eventMeta.set(m.e, prev.get(m.e));
+    await saveBlob(this.ctx.storage.sql, 'universe', { events: [...this.eventMeta.values()], series: [...this.series.entries()], opps,
+      st: { universeAt: t, universeEvents: events, universeMarkets: markets, seriesAt: this.st.seriesAt } });
   }
 
   collectGames(ms) {
@@ -193,6 +209,11 @@ export class KalshiFeed extends DurableObject {
     return out;
   }
   async orderbook(ticker) { return this.k.get(`/markets/${ticker}/orderbook`, { depth: 10 }); }
+  async lastTrade(ticker) {
+    const f = this.flow.get(ticker); if (f) return f.lastTs;
+    const d = await this.k.get('/markets/trades', { ticker, limit: 1 });
+    const tr = (d.trades || [])[0]; return tr ? Math.floor(Date.parse(tr.created_time) / 1000) : null;
+  }
 }
 
 function groupBy(xs, f) { const m = new Map(); for (const x of xs) { const k = f(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return m; }

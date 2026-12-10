@@ -63,7 +63,16 @@ export function compactPmMarket(m) {
 
 export function parseBbo(b) {
   const md = (b && b.marketData) || null; if (!md) return null;
-  return { bid: amt(md.bestBid), ask: amt(md.bestAsk), last: amt(md.lastTradePx), bs: num(md.bidShares ?? md.bidDepth), as: num(md.askShares ?? md.askDepth), state: md.state || null, t: Math.floor(Date.now() / 1000) };
+  return { bid: amt(md.bestBid), ask: amt(md.bestAsk), last: amt(md.lastTradePx), bs: null, as: null, state: md.state || null, t: Math.floor(Date.now() / 1000) };
+}
+
+// Full book -> levels (bids high to low, asks low to high) and a top-of-book quote with sizes.
+export function parseBook(b) {
+  const md = (b && b.marketData) || null; if (!md) return null;
+  const lv = xs => (xs || []).map(x => [amt(x.px), num(x.qty)]).filter(x => x[0] != null && x[1] > 0);
+  const bids = lv(md.bids).sort((a, c) => c[0] - a[0]), asks = lv(md.offers).sort((a, c) => a[0] - c[0]);
+  return { bids, asks, bid: bids[0]?.[0] ?? null, ask: asks[0]?.[0] ?? null, bs: bids[0]?.[1] ?? null, as: asks[0]?.[1] ?? null,
+    last: amt(md.lastTradePx), state: md.state || null, t: Math.floor(Date.now() / 1000) };
 }
 
 export const pmUrl = slug => `https://polymarket.us/market/${slug}`;

@@ -1,10 +1,10 @@
 """First pass over pre-registered hypotheses H001-H004, H006-H008 (discovery -> validation; lockbox untouched).
 Writes research/results/study_v1.json. Costs: taker fee 0.07*mult*p(1-p) + 1c spread penalty per contract."""
-import json, math, sys, numpy as np, pandas as pd
+import json, math, os, sys, numpy as np, pandas as pd
 from pathlib import Path
 rng = np.random.default_rng(7)
 OUT = Path(__file__).parent / "results"; OUT.mkdir(exist_ok=True)
-f = pd.read_parquet("/home/user/data/features.parquet")
+f = pd.read_parquet(os.path.join(os.environ.get("DATA", "/home/user/data"), "features.parquet"))
 f = f[(f.p_last >= 1) & (f.p_last <= 99) & f.age_s.notna()].copy()
 f["p"] = f.p_last / 100.0
 f["close"] = pd.to_datetime(f.close_time, utc=True)
@@ -40,7 +40,7 @@ def evaluate(d, side, label):
     out = boot_mean(r, d.w[m].values, d.event_ticker[m].values)
     out.update(label=label, trades=int(m.sum()))
     return out
-results = {"generated": pd.Timestamp.utcnow().isoformat(), "rows": {s: int((f.split == s).sum()) for s in ["disc", "val"]}, "tests": []}
+results = {"generated": pd.Timestamp.now("UTC").isoformat(), "rows": {s: int((f.split == s).sum()) for s in ["disc", "val"]}, "tests": []}
 disc, val = f[f.split == "disc"], f[f.split == "val"]
 print(results["rows"], flush=True)
 

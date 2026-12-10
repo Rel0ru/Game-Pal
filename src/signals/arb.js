@@ -45,12 +45,17 @@ export function exhaustiveYesBasket(markets, { n = 10, mult = 1 } = {}) {
 // For "below X" contracts the order flips.
 export function ladderViolations(markets, { n = 10, mult = 1 } = {}) {
   const out = [];
-  const groups = { above: [], below: [] };
+  // One ladder per underlying: spread events hold one ladder per team ("PITT3", "WVU4"), so markets are keyed by the
+  // letter stem of their ticker suffix ("PITT", "WVU", "T" for "T62.4999").
+  const groups = new Map();
+  const add = (dir, m, k) => { const key = dir + '|' + (m.u ?? underlyingKey(m.t)); if (!groups.has(key)) groups.set(key, []); groups.get(key).push({ ...m, k }); };
   for (const m of markets) {
-    if (m.st === 'greater' || m.st === 'greater_or_equal') { if (ok(m.fl)) groups.above.push({ ...m, k: m.fl }); }
-    else if (m.st === 'less' || m.st === 'less_or_equal') { if (ok(m.cap)) groups.below.push({ ...m, k: m.cap }); }
+    // one-sided thresholds only: the opposite bound must be empty
+    if ((m.st === 'greater' || m.st === 'greater_or_equal') && ok(m.fl) && !ok(m.cap)) add('above', m, m.fl);
+    else if ((m.st === 'less' || m.st === 'less_or_equal') && ok(m.cap) && !ok(m.fl)) add('below', m, m.cap);
   }
-  for (const [dir, g] of Object.entries(groups)) {
+  for (const [key, g] of groups) {
+    const dir = key.split('|')[0];
     g.sort((a, b) => a.k - b.k);
     for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) {
       const lo = g[i], hi = g[j];
@@ -97,11 +102,13 @@ export function crossVenue(k, p, { n = 10, mult = 1, theta = PM_THETA_APP_T1 } =
   return out;
 }
 
+export const underlyingKey = t => String(t || '').split('-').pop().replace(/[\d.]+$/, '');
+
 // Is a set of bracket markets ("between", plus open tails) a complete partition of the line?
 export function isCompleteBracketSet(markets) {
-  const lowTail = markets.filter(m => m.st === 'less' || m.st === 'less_or_equal');
-  const highTail = markets.filter(m => m.st === 'greater' || m.st === 'greater_or_equal');
-  const mids = markets.filter(m => m.st === 'between').sort((a, b) => a.fl - b.fl);
+  const lowTail = markets.filter(m => (m.st === 'less' || m.st === 'less_or_equal') && !ok(m.fl));
+  const highTail = markets.filter(m => (m.st === 'greater' || m.st === 'greater_or_equal') && !ok(m.cap));
+  const mids = markets.filter(m => m.st === 'between' || m.st === 'exact').sort((a, b) => a.fl - b.fl);
   if (lowTail.length !== 1 || highTail.length !== 1 || !mids.length) return false;
   if (mids.length + 2 !== markets.length) return false;
   // contiguous: each bracket starts where the previous one ends (allowing integer-unit brackets like 71-72, 73-74)
@@ -111,5 +118,7 @@ export function isCompleteBracketSet(markets) {
   const gapUnit = mids.length > 1 ? step(mids[0], mids[1]) : (mids[0].fl - lowTail[0].cap);
   if (!(gapUnit >= 0 && gapUnit <= 1.0001)) return false;
   for (let i = 1; i < mids.length; i++) if (Math.abs(step(mids[i - 1], mids[i]) - gapUnit) > 1e-6) return false;
-  return Math.abs((mids[0].fl - lowTail[0].cap) - gapUnit) <= 1e-6 && Math.abs((highTail[0].fl - mids[mids.length - 1].cap) - gapUnit) <= 1e-6;
+  // tails may abut the first/last bracket exactly ("below 2" then "exactly 2") or one unit apart ("70 or below", "71-72")
+  const tailOk = g => Math.abs(g) <= 1e-6 || Math.abs(g - gapUnit) <= 1e-6 || Math.abs(g - 1) <= 1e-6;
+  return tailOk(mids[0].fl - lowTail[0].cap) && tailOk(highTail[0].fl - mids[mids.length - 1].cap);
 }

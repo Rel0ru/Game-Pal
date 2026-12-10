@@ -1,0 +1,19 @@
+{
+  "name": "game-pal",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  "durable_objects": {
+    "bindings": [
+      { "name": "CORE", "class_name": "Core" },
+      { "name": "KFEED", "class_name": "KalshiFeed" },
+      { "name": "PFEED", "class_name": "PolyFeed" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Core", "KalshiFeed", "PolyFeed"] }],
+  "r2_buckets": [{ "binding": "LAKE", "bucket_name": "game-pal-lake" }],
+  "triggers": { "crons": ["* * * * *"] },
+  "limits": { "cpu_ms": 120000 },
+  "observability": { "enabled": true }
+}

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111418">
+<title>Game-Pal Market Lab</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="dot" id="health" title="feed health"></span><b>Market Lab</b><span class="muted small" id="build"></span></div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="now" class="on">Now</button>
+    <button data-tab="signals">Signals</button>
+    <button data-tab="research">Research</button>
+    <button data-tab="twins">Twins</button>
+    <button data-tab="auto">Auto</button>
+  </nav>
+</header>
+<main>
+  <section id="now" class="view on">
+    <div class="bar"><div class="chips" id="famChips"></div><span class="muted small" id="nowAt"></span></div>
+    <p class="note">Live opportunities on Kalshi and Polymarket US, net of taker fees at 10 contracts (Polymarket at the app tier, Θ = 0.11). Each card carries its signal's forward record: every emission is logged at the price seen and scored at settlement.</p>
+    <div id="oppList" class="cards"></div>
+  </section>
+  <section id="signals" class="view">
+    <p class="note">Every signal the app emits, its frozen rule, and how it has held up. "Forward" is the live ledger since the signal was switched on; "Evidence" is the research result that motivated it.</p>
+    <div id="sigList" class="cards"></div>
+  </section>
+  <section id="research" class="view">
+    <div id="resProtocol"></div>
+    <h2>Calibration by time to close</h2>
+    <p class="note">Realized YES rate against the last traded price, Kalshi markets closing Jul–Oct 2025 (validation split), events weighted equally. Above the diagonal means the market under-priced YES.</p>
+    <div id="calChart" class="chart"></div>
+    <div id="calTable"></div>
+    <h2>Hypotheses</h2>
+    <div class="chips" id="hypChips"></div>
+    <div id="hypList" class="cards"></div>
+    <h2>Tests run</h2>
+    <div id="testTable"></div>
+  </section>
+  <section id="twins" class="view">
+    <p class="note">Contracts matched across venues. Polymarket prices are shown for the side that pays when Kalshi YES pays. Only "rules-checked" pairs feed the locked-arbitrage signal.</p>
+    <div id="twinTable"></div>
+  </section>
+  <section id="auto" class="view">
+    <div class="card warn" id="liveNote"></div>
+    <h2>Limits <span class="muted small">(apply to paper and live)</span></h2>
+    <form id="limitsForm" class="grid2"></form>
+    <h2>Strategies</h2>
+    <div id="stratList"></div>
+    <h2>Paper results</h2>
+    <div id="paperTotals"></div>
+    <h2>Order log</h2>
+    <div id="orderLog"></div>
+    <h2>Audit log</h2>
+    <div id="auditLog"></div>
+    <h2>Admin token</h2>
+    <form id="tokenForm" class="row"><input type="password" id="tokenInput" placeholder="Paste the admin token" autocomplete="off"><button type="submit">Save</button><span id="tokenState" class="muted small"></span></form>
+  </section>
+</main>
+<footer class="foot muted small" id="foot"></footer>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

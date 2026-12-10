@@ -5,9 +5,10 @@ Every feature at decision time t uses only trades with created_time <= t. Market
 (market, horizon).
 """
 import duckdb, sys, time
-DATA = "/home/user/data"
+import os
+DATA = os.environ.get("DATA", "/home/user/data")
 con = duckdb.connect(f"{DATA}/k.duckdb")
-con.execute("SET threads=4; SET memory_limit='12GB'; SET enable_progress_bar=false; SET preserve_insertion_order=false")
+con.execute("SET threads=4; SET memory_limit='" + os.environ.get('DUCKDB_MEM', '10GB') + "'; SET enable_progress_bar=false; SET preserve_insertion_order=false")
 con.execute(f"SET temp_directory='{DATA}/tmp'")
 t0 = time.time()
 def step(name, sql):

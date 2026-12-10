@@ -48,12 +48,33 @@ export class Kalshi {
 export function compactMarket(m) {
   return {
     t: m.ticker, e: m.event_ticker, s: m.event_ticker?.split('-')[0],
-    title: m.title, sub: m.yes_sub_title, st: m.strike_type || null, fl: num(m.floor_strike), cap: num(m.cap_strike),
+    title: m.title, sub: m.yes_sub_title, st: strikeType(m), fl: num(m.floor_strike), cap: num(m.cap_strike),
     yb: num(m.yes_bid_dollars), ya: num(m.yes_ask_dollars), ybs: num(m.yes_bid_size_fp), yas: num(m.yes_ask_size_fp),
     last: num(m.last_price_dollars), vol: num(m.volume_fp), v24: num(m.volume_24h_fp), oi: num(m.open_interest_fp),
     close: isoToS(m.close_time), exp: isoToS(m.expected_expiration_time), status: m.status, result: m.result || '',
-    early: !!m.can_close_early, upd: Math.floor(Date.now() / 1000),
+    early: !!m.can_close_early, upd: Math.floor(Date.now() / 1000), u: underlying(m),
   };
+}
+
+// Kalshi labels "exactly N" markets as strike_type "less" with floor = cap = N (seen on KXSTARSHIPSPACE-26), so a
+// market is a one-sided threshold only when the opposite bound is empty; equal bounds mean an exact-value bracket.
+export function strikeType(m) {
+  const st = m.strike_type || null, fl = num(m.floor_strike), cap = num(m.cap_strike);
+  if (fl != null && cap != null && fl === cap) return 'exact';
+  if ((st === 'less' || st === 'less_or_equal') && fl != null) return 'between';
+  if ((st === 'greater' || st === 'greater_or_equal') && cap != null) return 'between';
+  return st;
+}
+
+// What a strike is a strike *of*: markets in one event only form a ladder when they share it. Spread and player-prop
+// events hold one ladder per team or player, identified by custom_strike (subject ids) and by the subtitle with its
+// numbers removed ("Tommy DeVito: 20+" -> "tommy devito: +").
+export function underlying(m) {
+  const stem = String(m.ticker || '').split('-').pop().replace(/[\d.]+$/, '');
+  const cs = m.custom_strike && typeof m.custom_strike === 'object' ? Object.keys(m.custom_strike).sort().map(k => k + '=' + m.custom_strike[k]).join(';') : '';
+  // settlement time is part of the identity: "by 2025" and "by 2030" targets are not one ladder
+  const sub = String(m.yes_sub_title || '').toLowerCase().replace(/[\d.,]+/g, '').replace(/\s+/g, ' ').trim();
+  return `${stem}|${cs}|${sub}|${m.close_time || ''}`;
 }
 
 export const kalshiUrl = (ticker, series) => `https://kalshi.com/markets/${(series || ticker.split('-')[0]).toLowerCase()}`;
