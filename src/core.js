@@ -175,8 +175,10 @@ export class Core extends DurableObject {
     this.st.twins = all.length; this.st.twinsQuoted = twins.length;
     const pf = this.pfeed(), kf = this.kfeed();
     await pf.setWanted([...new Set(twins.map(x => x.pm))]);
-    const crypto = twins.filter(x => x.family.startsWith('updown')).map(x => x.k), games = twins.filter(x => !x.family.startsWith('updown')).map(x => x.k);
-    const [kq1, kq2, pq] = await Promise.all([kf.quotes(crypto, 10), kf.quotes(games), pf.quotes(twins.map(x => x.pm))]);
+    // fast-moving twins (crypto windows, games likely in play: expected end within 4 h) get Kalshi quotes <= 15 s old
+    const fast = x => x.family.startsWith('updown') || (x.exp && x.exp - t < 4 * 3600);
+    const crypto = twins.filter(fast).map(x => x.k), games = twins.filter(x => !fast(x)).map(x => x.k);
+    const [kq1, kq2, pq] = await Promise.all([kf.quotes(crypto, 15), kf.quotes(games), pf.quotes(twins.map(x => x.pm))]);
     const kq = { ...kq1, ...kq2 };
     const out = [];
     this.twinView = [];
@@ -438,10 +440,11 @@ export class Core extends DurableObject {
       }
       if (p === '/api/opps') {
         const stats = Object.fromEntries(this.signalStats().map(s => [s.id, s.forward]));
+        // voided emissions (not executable on fresh books, or failed the rules check) are not live opportunities
         const list = [...this.live.entries()].map(([dkey, o]) => {
-          const row = this.sql.exec('SELECT id, first_ts, seen FROM emissions WHERE dkey = ?', dkey).toArray()[0];
-          return { ...o, id: row?.id, firstTs: row?.first_ts, seen: row?.seen, record: stats[o.sig] };
-        }).sort((a, b) => (b.perContract ?? -1) - (a.perContract ?? -1));
+          const row = this.sql.exec('SELECT id, first_ts, seen, status FROM emissions WHERE dkey = ?', dkey).toArray()[0];
+          return { ...o, id: row?.id, firstTs: row?.first_ts, seen: row?.seen, status: row?.status, record: stats[o.sig] };
+        }).filter(o => o.status !== 'void').sort((a, b) => (b.perContract ?? -1) - (a.perContract ?? -1));
         return json({ at: this.liveAt, list });
       }
       if (p === '/api/signals') return json({ signals: this.signalStats() });
