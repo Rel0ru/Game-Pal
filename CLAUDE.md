@@ -25,6 +25,9 @@ research protocol and architecture; this file has what a session needs to work o
 
 ## Conventions
 
+- Production Durable Objects hibernate after ~10 s idle and lose memory. Anything needed across ticks is persisted
+  (gzip blobs, `meta` table); KalshiFeed drives Core through `feedReady()` at the end of each tick. Never add state
+  that only lives in memory between ticks.
 - Quotes live in memory; SQLite holds only the ledger, orders, twins, strategies and small gzip blobs. DO SQLite
   bills every written row past 50M/month: never write per-market rows on a timer.
 - Kalshi key is shared with other apps (btc-window): the REST client stays at ~12 req/s; no Kalshi WebSocket here.
@@ -36,6 +39,10 @@ research protocol and architecture; this file has what a session needs to work o
   half-even per fill, Θ = 0.11 for hand trades. Never let a signal depend on the PM API rebate (ends 2026-12-31).
 - Signals are versioned: a rule change is a new `v` in `src/signals/catalog.js`; ledger rows are never edited
   except settlement fields and persistence counters.
+- Quote timing: XV-GAP v2 compares venues only when both quotes are within 20 s; guaranteed-payoff emissions are
+  re-checked on fresh books and research emissions re-quoted on fresh books before they count.
+- A backtest counts only after re-pricing entries at historical asks (Kalshi 1-minute candles, `study_v2.py`):
+  last trade + 1 cent produced a fake near-close edge (bid-ask bounce). `research.yml` is manual and has never run.
 - Research: hypotheses go into `research/registry.json` before the test runs; the lockbox split (Nov 2025 – Jan 2026)
   is opened once per frozen rule. Failed tests stay in the registry and in the app.
 - AI checks: `src/ai.js` (rules entailment) prefers the VM bridge (`bridge/`, Worker secrets `BRIDGE_URL`,
