@@ -80,9 +80,9 @@ export class PolyFeed extends DurableObject {
     return this.want.size;
   }
   // Quotes for the requested slugs: from the last poll if under 90 s old, else fetched now (bounded).
-  async quotes(slugs) {
+  async quotes(slugs, maxAge = 90) {
     const t = nowS(), o = {}, missing = [];
-    for (const s of slugs) { const q = this.quotesBySlug.get(s); if (q && t - q.t < 90) o[s] = q; else missing.push(s); }
+    for (const s of slugs) { const q = this.quotesBySlug.get(s); if (q && t - q.t < maxAge) o[s] = q; else missing.push(s); }
     const one = async slug => {
       try { const b = await this.p.get(`/v1/markets/${slug}/book`, {}, { fresh: true }); const q = parseBook(b); if (q) { delete q.bids; delete q.asks; this.quotesBySlug.set(slug, q); o[slug] = q; } }
       catch (e) { /* missing market or not listed yet */ }

@@ -36,8 +36,8 @@ window.addEventListener('hashchange', () => show(location.hash.slice(1)));
 const FAMILIES = { all: 'All', structural: 'Structural', 'cross-venue': 'Cross-venue', research: 'Research' };
 let fam = store.get('fam') || 'all', signalsCache = null, showRetired = store.get('showRetired') === '1';
 function recordLine(r) {
-  if (!r || !r.emitted) return 'No record yet: first emissions are being logged.';
-  const v = r.voided ? ` ${r.voided} voided as not executable on fresh books.` : '';
+  if (!r || !r.emitted) return 'No record yet: first emissions are being logged.' + (r?.priorVersionEmissions ? ` (${r.priorVersionEmissions} earlier-version emissions kept in the ledger.)` : '');
+  const v = (r.voided ? ` ${r.voided} voided as not executable on fresh books.` : '') + (r.priorVersionEmissions ? ` (v${r.version} only; ${r.priorVersionEmissions} earlier-version emissions kept in the ledger.)` : '');
   if (!r.resolved) return `${r.emitted} logged (${r.events} distinct events) since ${ago(r.since)}, none settled yet.${v}`;
   return `${r.resolved} settled of ${r.emitted} (${r.resolvedEvents} events, ${r.eventsProfitable} of them profitable): ${pct(r.returnPerDollar)} per dollar after fees (${usd(r.pnl)} on ${usd(r.cost)}).${v}`;
 }
