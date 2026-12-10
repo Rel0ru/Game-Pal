@@ -21,7 +21,20 @@ export function parseVerdict(text) {
   } catch { return null; }
 }
 
+// Prefer the owner's VM bridge (Claude, bridge/README.md) when configured; fall back to Workers AI.
+async function viaBridge(env, rulesA, rulesB) {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 100_000);
+  try {
+    const r = await fetch(`${env.BRIDGE_URL.replace(/\/$/, '')}/rules-relation`, { method: 'POST', signal: ctl.signal,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${env.BRIDGE_SECRET}` }, body: JSON.stringify({ a: clip(rulesA), b: clip(rulesB) }) });
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j || !j.relation) return null;
+    return { relation: j.relation, same_underlying: !!j.same_underlying, differences: String(j.differences || '').slice(0, 400), reason: String(j.reason || '').slice(0, 300), model: j.model || 'claude (VM bridge)' };
+  } catch { return null; } finally { clearTimeout(timer); }
+}
+
 export async function rulesRelation(env, rulesA, rulesB) {
+  if (env.BRIDGE_URL && env.BRIDGE_SECRET) { const v = await viaBridge(env, rulesA, rulesB); if (v) return v; }
   if (!env.AI) return { error: 'no AI binding' };
   const r = await env.AI.run(MODEL, { messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: `<rules id="A">${clip(rulesA)}</rules>\n<rules id="B">${clip(rulesB)}</rules>` }], max_tokens: 900 });
   const text = r?.choices?.[0]?.message?.content ?? r?.response ?? '';
