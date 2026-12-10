@@ -37,8 +37,9 @@ const FAMILIES = { all: 'All', structural: 'Structural', 'cross-venue': 'Cross-v
 let fam = store.get('fam') || 'all', signalsCache = null;
 function recordLine(r) {
   if (!r || !r.emitted) return 'No record yet: first emissions are being logged.';
-  if (!r.resolved) return `${r.emitted} logged (${r.events} distinct events) since ${ago(r.since)}, none settled yet.`;
-  return `${r.resolved} settled of ${r.emitted} (${r.resolvedEvents} events, ${r.eventsProfitable} of them profitable): ${pct(r.returnPerDollar)} per dollar after fees (${usd(r.pnl)} on ${usd(r.cost)}).`;
+  const v = r.voided ? ` ${r.voided} voided as not executable on fresh books.` : '';
+  if (!r.resolved) return `${r.emitted} logged (${r.events} distinct events) since ${ago(r.since)}, none settled yet.${v}`;
+  return `${r.resolved} settled of ${r.emitted} (${r.resolvedEvents} events, ${r.eventsProfitable} of them profitable): ${pct(r.returnPerDollar)} per dollar after fees (${usd(r.pnl)} on ${usd(r.cost)}).${v}`;
 }
 function legLine(l) {
   return `<li>Buy <b>${esc(l.side.toUpperCase())}</b> @ ${cents(l.price)} on <a href="${marketUrl(l.venue, l.market)}" target="_blank" rel="noopener">${venueName(l.venue)}</a> <span class="muted small">${esc(l.market)}${l.note ? ' · ' + esc(l.note) : ''}</span></li>`;

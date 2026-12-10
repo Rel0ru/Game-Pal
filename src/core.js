@@ -3,7 +3,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { SIGNALS, signalList } from './signals/catalog.js';
 import { crossVenue } from './signals/arb.js';
-import { calSurface, lateFav, lateFavCandidates } from './signals/stat.js';
 import { matchGames, cryptoTwins, alignPm } from './match.js';
 import { DEFAULT_LIMITS, sanitizeLimits, checkOrder, etDay, sizeForLimit } from './risk.js';
 import { kalshiBook, walk } from './lib/books.js';
@@ -22,7 +21,7 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS em_sig ON emissions(sig, first_ts)`,
   `CREATE INDEX IF NOT EXISTS em_status ON emissions(status)`,
   `CREATE TABLE IF NOT EXISTS twins (k TEXT NOT NULL, pm TEXT NOT NULL, inverted INTEGER NOT NULL, family TEXT, confidence TEXT,
-     note TEXT, first_ts INTEGER, last_ts INTEGER, PRIMARY KEY (k, pm))`,
+     note TEXT, first_ts INTEGER, last_ts INTEGER, exp INTEGER, PRIMARY KEY (k, pm))`,
   `CREATE TABLE IF NOT EXISTS strategies (id TEXT PRIMARY KEY, sig TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'off',
      max_contracts INTEGER NOT NULL DEFAULT 10, min_edge REAL NOT NULL DEFAULT 0, max_days REAL NOT NULL DEFAULT 7,
      live_approved_ts INTEGER, notes TEXT)`,
@@ -38,6 +37,10 @@ const SCHEMA = [
 ];
 // Paper trading starts on for the guaranteed-payoff structures (the machine-speed candidates); research signals
 // are recorded in the ledger only, for hand trading, until their forward record justifies a strategy.
+const MIGRATIONS = [['twins', 'exp', 'INTEGER'], ['emissions', 'checked_ts', 'INTEGER'], ['strategies', 'max_days', 'REAL NOT NULL DEFAULT 7']];
+// Signals whose payoff is guaranteed at the emitted prices. Their record only means something if those prices could
+// actually be traded, so each new emission is re-checked against fresh order books and voided when it could not fill.
+const GUARANTEED = new Set(['K-LADDER', 'K-MUTEX-NO', 'K-BRACKET-YES', 'XV-ARB']);
 const DEFAULT_STRATEGIES = [
   ['paper-xv-arb', 'XV-ARB', 'paper', 10], ['paper-k-ladder', 'K-LADDER', 'paper', 10],
   ['paper-k-mutex', 'K-MUTEX-NO', 'paper', 10], ['paper-k-bracket', 'K-BRACKET-YES', 'paper', 10],
@@ -49,13 +52,16 @@ export class Core extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     for (const s of SCHEMA) this.sql.exec(s);
+    // additive column migrations for tables created by earlier builds (CREATE TABLE IF NOT EXISTS does not add columns)
+    for (const [table, col, type] of MIGRATIONS) {
+      const have = this.sql.exec(`PRAGMA table_info(${table})`).toArray().some(r => r.name === col);
+      if (!have) this.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
+    }
     for (const [id, sig, mode, n] of DEFAULT_STRATEGIES) this.sql.exec('INSERT OR IGNORE INTO strategies (id, sig, mode, max_contracts) VALUES (?, ?, ?, ?)', id, sig, mode, n);
     this.live = new Map();     // dkey -> latest opportunity seen this minute (for /api/opps)
     this.liveAt = 0;
     this.gapBuf = [];          // twin quote rows for R2 (H009 lead-lag research)
     this.gapFrom = nowS();
-    this.model = null; this.modelAt = 0;
-    this.ageCache = new Map(); // ticker -> {age, at}
     this.st = { boot: Date.now(), tickAt: 0, tickMs: 0, errors: [], twins: 0, resolveAt: 0, matchAt: 0, gapArchiveAt: nowS() };
     this.busy = false;
     blobTable(this.sql);
@@ -84,13 +90,6 @@ export class Core extends DurableObject {
     await this.ctx.storage.setAlarm(Date.now() + 60_000);
   }
 
-  async loadModel() {
-    if (this.model && nowS() - this.modelAt < 3600) return this.model;
-    try { const o = await this.env.LAKE?.get('models/calibration_v1.json'); if (o) { this.model = await o.json(); this.modelAt = nowS(); } }
-    catch (e) { this.err('model', e); }
-    return this.model;
-  }
-
   async tick() {
     if (this.busy) return; this.busy = true;
     const t0 = Date.now(), t = nowS();
@@ -102,19 +101,16 @@ export class Core extends DurableObject {
       // 2. twins: re-match games every 10 minutes; crypto windows every tick
       if (t - this.st.matchAt > 600) { try { await this.matchTwins(); } catch (e) { this.err('match', e); } }
       try { opps.push(...await this.crossVenueOpps(t)); } catch (e) { this.err('xv', e); }
-      // 3. research-driven signals on the hot set
-      try {
-        const model = await this.loadModel();
-        const hot = await kf.hotMarkets();
-        opps.push(...calSurface(hot, model, t));
-        const cands = lateFavCandidates(hot, t).slice(0, 60);
-        const ages = await this.tradeAges(cands.map(m => m.t), t, kf);
-        opps.push(...lateFav(cands, ages, model, t));
-      } catch (e) { this.err('research-signals', e); }
+      // (research-driven signals are computed inside KalshiFeed and arrive with the structural list above)
       // 4. ledger + paper trading
       const fresh = this.ingest(opps, t);
       try { await this.refreshMarks(); } catch (e) { this.err('marks', e); }
-      for (const em of fresh) { try { await this.paper(em); } catch (e) { this.err('paper', e); } }
+      for (const em of fresh) {
+        try {
+          if (GUARANTEED.has(em.sig)) { const v = await this.verify(em); if (!v.ok) continue; }
+          await this.paper(em);
+        } catch (e) { this.err('paper', e); }
+      }
       // 5. settlement every 10 minutes
       if (t - this.st.resolveAt > 600) { try { await this.resolve(); } catch (e) { this.err('resolve', e); } this.st.resolveAt = t; }
       if (t - this.st.gapArchiveAt > 600) { try { await this.archiveGaps(); } catch (e) { this.err('gap-archive', e); } }
@@ -123,23 +119,13 @@ export class Core extends DurableObject {
     } finally { this.busy = false; }
   }
 
-  // Age of each market's last trade, from the trades endpoint (cached 10 min). Only used for LATE-FAV candidates.
-  async tradeAges(tickers, t, kf) {
-    const out = {};
-    const need = tickers.filter(x => { const c = this.ageCache.get(x); return !c || t - c.at > 600; }).slice(0, 25);
-    for (const x of need) {
-      try { const d = await kf.lastTrade(x); this.ageCache.set(x, { lastTs: d, at: t }); } catch (e) { /* skip */ }
-    }
-    for (const x of tickers) { const c = this.ageCache.get(x); if (c && c.lastTs) out[x] = t - c.lastTs; }
-    return out;
-  }
-
   async matchTwins() {
     const [kg, pg] = await Promise.all([this.kfeed().gameEvents(), this.pfeed().games()]);
     if (!kg.length || !pg.length) return;   // a feed is still loading: try again next tick
     const tw = matchGames(kg, pg), t = nowS();
-    for (const x of tw) this.sql.exec(`INSERT INTO twins (k, pm, inverted, family, confidence, note, first_ts, last_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(k, pm) DO UPDATE SET last_ts = excluded.last_ts, confidence = excluded.confidence`, x.k, x.pm, x.inverted ? 1 : 0, x.family, x.confidence, x.note, t, t);
+    const exp = Object.fromEntries(kg.flatMap(g => g.teams.map(tm => [tm.ticker, g.exp || null])));
+    for (const x of tw) this.sql.exec(`INSERT INTO twins (k, pm, inverted, family, confidence, note, first_ts, last_ts, exp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(k, pm) DO UPDATE SET last_ts = excluded.last_ts, confidence = excluded.confidence, exp = excluded.exp`, x.k, x.pm, x.inverted ? 1 : 0, x.family, x.confidence, x.note, t, t, exp[x.k] ?? null);
     this.st.matchAt = t; this.st.lastMatched = tw.length;
   }
 
@@ -149,11 +135,16 @@ export class Core extends DurableObject {
   }
 
   async crossVenueOpps(t) {
-    const twins = this.activeTwins(t);
-    this.st.twins = twins.length;
+    const all = this.activeTwins(t);
+    // quote every minute only what can move soon: crypto windows and games within ~36 h (Kalshi expected expiration)
+    const near = x => x.family.startsWith('updown') || !x.exp || x.exp - t < 36 * 3600;
+    const twins = all.filter(near);
+    this.st.twins = all.length; this.st.twinsQuoted = twins.length;
     const pf = this.pfeed(), kf = this.kfeed();
     await pf.setWanted([...new Set(twins.map(x => x.pm))]);
-    const [kq, pq] = await Promise.all([kf.quotes(twins.map(x => x.k)), pf.quotes(twins.map(x => x.pm))]);
+    const crypto = twins.filter(x => x.family.startsWith('updown')).map(x => x.k), games = twins.filter(x => !x.family.startsWith('updown')).map(x => x.k);
+    const [kq1, kq2, pq] = await Promise.all([kf.quotes(crypto, 10), kf.quotes(games), pf.quotes(twins.map(x => x.pm))]);
+    const kq = { ...kq1, ...kq2 };
     const out = [];
     this.twinView = [];
     for (const tw of twins) {
@@ -171,14 +162,15 @@ export class Core extends DurableObject {
           out.push({ sig: 'XV-ARB', ...base, ...r });
         }
       }
-      if (k.yb > 0 && k.ya > 0 && p.bid > 0 && p.ask > 0) {
+      // a mid only means something when the book is tight: both spreads must be 6 cents or less
+      if (k.yb > 0 && k.ya > 0 && p.bid > 0 && p.ask > 0 && k.ya - k.yb <= 0.06 + 1e-9 && p.ask - p.bid <= 0.06 + 1e-9) {
         const km = (k.yb + k.ya) / 2, pm = (p.bid + p.ask) / 2, gap = pm - km;
         if (Math.abs(gap) >= 0.04 && !out.some(o => o.sig === 'XV-ARB' && o.legs[0].market === tw.k)) {
           // buy the cheaper venue's YES-equivalent at its ask
           const leg = gap > 0 ? { venue: 'kalshi', market: tw.k, side: 'yes', price: k.ya, fee: kalshiFee(k.ya, 10, k.mult) }
             : { venue: 'pmus', market: tw.pm, side: tw.inverted ? 'no' : 'yes', price: p.ask, fee: pmFee(p.ask, 10, Math.max(0.11, p0.fee || 0)) };
           out.push({ sig: 'XV-GAP', ...base, legs: [leg], size: 10, cost: +(leg.price * 10 + leg.fee).toFixed(4), modelP: null, edge: null,
-            context: { kMid: +km.toFixed(4), pmMid: +pm.toFixed(4), gap: +gap.toFixed(4), confidence: tw.confidence } });
+            context: { kMid: +km.toFixed(4), pmMid: +pm.toFixed(4), gap: +gap.toFixed(4), kSpread: +(k.ya - k.yb).toFixed(4), pmSpread: +(p.ask - p.bid).toFixed(4), confidence: tw.confidence } });
         }
       }
     }
@@ -209,6 +201,25 @@ export class Core extends DurableObject {
     }
     this.live = seenNow; this.liveAt = t;
     return fresh;
+  }
+
+  async freshAsks(l) {
+    if (l.venue === 'kalshi') { const b = kalshiBook(await this.kfeed().orderbook(l.market)); return l.side === 'yes' ? b.yesAsks : b.noAsks; }
+    const b = parseBook(await this.pfeed().book(l.market));
+    return l.side === 'yes' ? (b?.asks || []) : (b?.bids || []).map(([p, q]) => [+(1 - p).toFixed(4), q]);
+  }
+  // Fresh-book check for a guaranteed-payoff emission: every leg must have at least one contract at or better than the
+  // emitted price. Unexecutable emissions are voided with the reason, so they never count as wins.
+  async verify(em) {
+    const t0 = Date.now(), legs = [];
+    for (const l of em.legs) { const asks = await this.freshAsks(l); const f = walk(asks, em.size, l.price); legs.push({ market: l.market, side: l.side, emitted: l.price, best: asks[0]?.[0] ?? null, fillable: f.qty }); }
+    const ms = Date.now() - t0, ok = legs.every(l => l.fillable >= 1);
+    const row = this.sql.exec('SELECT context FROM emissions WHERE id = ?', em.id).toArray()[0];
+    const ctx = { ...(row?.context ? JSON.parse(row.context) : {}), verify: { ok, ms, legs } };
+    if (ok) this.sql.exec('UPDATE emissions SET context = ? WHERE id = ?', JSON.stringify(ctx), em.id);
+    else this.sql.exec(`UPDATE emissions SET context = ?, status = 'void', resolved_ts = ?, outcome = ? WHERE id = ?`, JSON.stringify(ctx), nowS(),
+      JSON.stringify({ reason: `not executable on fresh books ${ms} ms later` }), em.id);
+    return { ok, ms, legs };
   }
 
   // ---------- paper trading ----------
@@ -338,7 +349,7 @@ export class Core extends DurableObject {
 
   // ---------- read models for the API ----------
   signalStats() {
-    const rows = this.sql.exec(`SELECT sig, count(*) AS n, sum(status = 'resolved') AS resolved, sum(CASE WHEN status = 'resolved' THEN pnl END) AS pnl,
+    const rows = this.sql.exec(`SELECT sig, count(*) AS n, sum(status = 'void') AS voided, sum(status = 'resolved') AS resolved, sum(CASE WHEN status = 'resolved' THEN pnl END) AS pnl,
       sum(CASE WHEN status = 'resolved' THEN cost END) AS cost, sum(CASE WHEN status = 'resolved' AND pnl > 0 THEN 1 ELSE 0 END) AS wins,
       min(first_ts) AS since, max(first_ts) AS last, count(DISTINCT event) AS events,
       count(DISTINCT CASE WHEN status = 'resolved' THEN event END) AS resolved_events FROM emissions GROUP BY sig`).toArray();
@@ -348,7 +359,7 @@ export class Core extends DurableObject {
     const by = Object.fromEntries(rows.map(r => [r.sig, r]));
     return signalList().map(s => {
       const r = by[s.id] || { n: 0, resolved: 0, pnl: 0, cost: 0, wins: 0 };
-      return { ...s, forward: { emitted: r.n, events: r.events || 0, resolved: r.resolved || 0, resolvedEvents: r.resolved_events || 0,
+      return { ...s, forward: { emitted: r.n, voided: r.voided || 0, events: r.events || 0, resolved: r.resolved || 0, resolvedEvents: r.resolved_events || 0,
         eventsProfitable: (evWins[s.id] || [0, 0])[1], wins: r.wins || 0, pnl: +(r.pnl || 0).toFixed(2), cost: +(r.cost || 0).toFixed(2),
         returnPerDollar: r.cost ? +((r.pnl || 0) / r.cost).toFixed(4) : null, since: r.since || null, last: r.last || null } };
     });
@@ -360,7 +371,7 @@ export class Core extends DurableObject {
       if (p === '/api/status') {
         const [k, pm] = await Promise.all([this.kfeed().status().catch(e => ({ error: String(e) })), this.pfeed().status().catch(e => ({ error: String(e) }))]);
         const counts = this.sql.exec(`SELECT count(*) AS n, sum(status = 'open') AS open FROM emissions`).toArray()[0];
-        return json({ build: this.env.BUILD || null, buildN: +this.env.BUILD_N || null, core: { ...this.st, emissions: counts, liveOpps: this.live.size, modelLoaded: !!this.model }, kalshi: k, pmus: pm, limits: this.limits() });
+        return json({ build: this.env.BUILD || null, buildN: +this.env.BUILD_N || null, core: { ...this.st, emissions: counts, liveOpps: this.live.size }, kalshi: k, pmus: pm, limits: this.limits() });
       }
       if (p === '/api/opps') {
         const stats = Object.fromEntries(this.signalStats().map(s => [s.id, s.forward]));
