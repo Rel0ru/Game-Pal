@@ -524,6 +524,6 @@ export class Core extends DurableObject {
       }
       if (p === '/api/admin/tick' && req.method === 'POST') { await this.tick(); return json({ ok: true, st: this.st }); }
       return json({ error: 'not found' }, 404);
-    } catch (e) { this.err('fetch ' + p, e); return json({ error: String(e.message || e) }, 500); }
+    } catch (e) { this.err('fetch ' + p, e); return json({ error: e instanceof Error ? e.message : 'internal error' }, 500); }
   }
 }
