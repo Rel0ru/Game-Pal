@@ -102,7 +102,14 @@ export function crossVenue(k, p, { n = 10, mult = 1, theta = PM_THETA_APP_T1 } =
   return out;
 }
 
-export const underlyingKey = t => String(t || '').split('-').pop().replace(/[\d.]+$/, '');
+// Last ticker segment without its trailing number ("KXBTC-25DEC31-T100000.5" -> "T"). A manual scan, because
+// /[\d.]+$/ restarts at every digit or dot and is quadratic on long runs of them.
+export const underlyingKey = t => {
+  const s = String(t || '').split('-').pop();
+  let i = s.length;
+  while (i > 0 && ((s[i - 1] >= '0' && s[i - 1] <= '9') || s[i - 1] === '.')) i--;
+  return s.slice(0, i);
+};
 
 // Is a set of bracket markets ("between", plus open tails) a complete partition of the line?
 export function isCompleteBracketSet(markets) {

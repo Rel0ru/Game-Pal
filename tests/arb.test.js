@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mutexNoBasket, exhaustiveYesBasket, ladderViolations, crossVenue, isCompleteBracketSet } from '../src/signals/arb.js';
+import { mutexNoBasket, exhaustiveYesBasket, ladderViolations, crossVenue, isCompleteBracketSet, underlyingKey } from '../src/signals/arb.js';
 import { kalshiFee, pmFee, roundHalfEvenCents } from '../src/lib/fees.js';
 
 test('fees: Kalshi quadratic rounds up to 1e-4, PM rounds half-even to the cent', () => {
@@ -88,4 +88,15 @@ test('complete bracket set detection', () => {
   const ms = [{ st: 'less', cap: 70 }, { st: 'between', fl: 71, cap: 72 }, { st: 'between', fl: 73, cap: 74 }, { st: 'greater', fl: 75 }];
   assert.equal(isCompleteBracketSet(ms), true);
   assert.equal(isCompleteBracketSet(ms.slice(0, 3)), false);
+});
+
+test('underlyingKey drops the trailing number of the last ticker segment, in linear time', () => {
+  assert.equal(underlyingKey('KXBTC-25DEC31-T100000.5'), 'T');
+  assert.equal(underlyingKey('KXHIGHNY-25JUL04-B85.5'), 'B');
+  assert.equal(underlyingKey('KXNBA-25-LAL'), 'LAL');
+  assert.equal(underlyingKey('123.45'), '');
+  assert.equal(underlyingKey(undefined), '');
+  const t0 = performance.now();
+  underlyingKey('.'.repeat(200000) + 'x');
+  assert.ok(performance.now() - t0 < 200, 'underlyingKey on many dots took too long');
 });

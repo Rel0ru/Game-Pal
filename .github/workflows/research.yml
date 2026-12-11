@@ -4,6 +4,8 @@ name: Research refresh
 # The lockbox is never opened here. Manual only until one run has been confirmed to fit a hosted runner's disk.
 on:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   research:
     runs-on: ubuntu-latest

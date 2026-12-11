@@ -8,7 +8,15 @@ const SYSTEM = 'You compare the settlement rules of two prediction-market contra
   '"reason": "<one sentence>"}. A_implies_B means: in every possible outcome where A resolves YES, B also resolves YES. ' +
   '"equivalent" means both resolve YES in exactly the same outcomes.';
 
-const clip = s => String(s || '').replace(/<\/?rules[^>]*>/gi, '').slice(0, 2500);
+// Strip <rules ...> / </rules> tags so venue text cannot close or open the data fence. `[^<>]*` keeps the match
+// linear (a `[^>]*` scan restarted at every '<rules' is quadratic), and repeating until nothing changes stops
+// fragments like '<ru<rules>les>' from joining into a new tag.
+const RULES_TAG = /<\/?rules[^<>]*>/gi;
+export const clip = s => {
+  let t = String(s || '').slice(0, 20000), prev;
+  do { prev = t; t = t.replace(RULES_TAG, ''); } while (t !== prev);
+  return t.slice(0, 2500);
+};
 
 export function parseVerdict(text) {
   const m = String(text || '').match(/\{[\s\S]*\}/);
