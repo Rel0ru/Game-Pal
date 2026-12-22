@@ -1,0 +1,24 @@
+name: Player data
+# Nightly: rebuilds what to expect from every player (last night's games included) and stores it in R2 for the runner.
+on:
+  schedule: [{ cron: "23 11 * 9-12,1-2 *" }, { cron: "23 15 * 9-12,1-2 *" }]   # nflverse posts overnight; the second run catches late updates
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  priors:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout (SHA-256 repository; actions/checkout cannot fetch it)
+        run: git clone --depth 1 --branch "$REF" "https://github.com/${{ github.repository }}" .
+        env: { REF: "${{ github.ref_name }}" }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: pip install pandas pyarrow numpy
+      - run: python3 research/priors.py priors.json
+        env: { DATA: "${{ runner.temp }}/data" }
+      - run: npx -y wrangler@4.172.1 r2 object put game-pal-lake/nfl/priors.json --file priors.json --content-type application/json --remote
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

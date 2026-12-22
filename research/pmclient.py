@@ -1,8 +1,7 @@
-"""Throttled public-data clients for Kalshi and Polymarket US (no keys needed)."""
+"""Throttled, signed Kalshi client for research. Works unsigned too, at a lower rate limit."""
 import json, os, time, base64, urllib.request, urllib.parse, urllib.error, threading
 
 KALSHI = "https://api.elections.kalshi.com/trade-api/v2"
-PMUS = "https://gateway.polymarket.us"
 
 class Throttle:
     def __init__(self, rate):
@@ -13,8 +12,7 @@ class Throttle:
             if now < self.next: time.sleep(self.next - now)
             self.next = max(now, self.next) + self.gap
 
-_k = Throttle(12)   # signed basic tier: 200 tokens/s, 10 per read    # Kalshi basic tier: 20 reads/s; stay well under
-_p = Throttle(10)   # Polymarket US public: 20 req/s/IP
+_k = Throttle(12)
 
 _kkey = None
 def _kalshi_headers(url):
@@ -38,7 +36,7 @@ def _get(url, throttle, tries=8):
     delay = 1.0
     for i in range(tries):
         throttle.wait()
-        req = urllib.request.Request(url, headers={"accept": "application/json", "user-agent": "pm-research/0.1", **_kalshi_headers(url)})
+        req = urllib.request.Request(url, headers={"accept": "application/json", "user-agent": "game-pal-research/1.0", **_kalshi_headers(url)})
         try:
             with urllib.request.urlopen(req, timeout=40) as r:
                 return json.loads(r.read())
@@ -63,16 +61,3 @@ def kpages(path, key, limit=1000, max_pages=10_000, **params):
             yield x
         cursor = d.get("cursor")
         if not cursor: break
-
-def pget(path, **params):
-    q = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None}, doseq=True)
-    return _get(f"{PMUS}{path}{'?' + q if q else ''}", _p)
-
-def ppages(path, key, limit=100, max_pages=10_000, **params):
-    off = 0
-    for _ in range(max_pages):
-        d = pget(path, limit=limit, offset=off, **params)
-        xs = d.get(key, []) or []
-        for x in xs: yield x
-        if len(xs) < limit: break
-        off += limit

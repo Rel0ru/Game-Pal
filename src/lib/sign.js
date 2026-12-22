@@ -1,4 +1,4 @@
-// Request signing for Kalshi (Ed25519 or RSA-PSS over ts + METHOD + path) and Polymarket US (Ed25519).
+// Request signing for Kalshi: Ed25519 or RSA-PSS over timestamp + METHOD + path.
 import { b64ToBytes, bytesToB64 } from './util.js';
 
 function derLen(n) { if (n < 128) return [n]; const out = []; while (n) { out.unshift(n & 255); n >>= 8; } return [0x80 | out.length, ...out]; }
@@ -31,12 +31,4 @@ export async function signWith(k, msg) {
   const sig = k.alg === 'Ed25519' ? await crypto.subtle.sign({ name: 'Ed25519' }, k.key, data)
     : await crypto.subtle.sign({ name: 'RSA-PSS', saltLength: 32 }, k.key, data);
   return bytesToB64(sig);
-}
-
-// Polymarket US secret: base64 of a 32-byte seed or 64-byte (seed + public) Ed25519 key.
-export async function loadPmKey(secret) {
-  const raw = b64ToBytes(String(secret || '').trim());
-  if (raw.length !== 32 && raw.length !== 64) throw new Error(`POLYMARKET_US_SECRET_KEY decodes to ${raw.length} bytes, expected 32 or 64`);
-  const pk8 = Uint8Array.from([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20, ...raw.slice(0, 32)]);
-  return { alg: 'Ed25519', key: await crypto.subtle.importKey('pkcs8', pk8, { name: 'Ed25519' }, false, ['sign']) };
 }

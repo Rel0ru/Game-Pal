@@ -3,8 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test",
-    "check": "node scripts/check.mjs && node --test",
-    "dev": "npx wrangler@4.172.1 dev"
+    "test": "node --test tests/*.test.js",
+    "check": "node scripts/check.mjs && node --test tests/*.test.js",
+    "dev": "npx wrangler@4.172.1 dev",
+    "replay": "node tests/replay/run.mjs"
   }
 }

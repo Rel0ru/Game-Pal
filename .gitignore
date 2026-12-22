@@ -2,5 +2,5 @@ node_modules/
 .wrangler/
 .dev.vars
 .env*
-research/__pycache__/
-*.duckdb
+__pycache__/
+*.pyc
