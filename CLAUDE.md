@@ -13,7 +13,7 @@ evidence and the architecture; this file has what a session needs to work on it.
 
 - The repository uses SHA-256 object ids: `actions/checkout` fails on it, so workflows clone by branch name with git.
 - Push/merge to `main` → `.github/workflows/deploy.yml` (check, test, `wrangler deploy`). Work on a branch, open a PR,
-  squash-merge. A deploy restarts the live loop; state is persisted, and a held gap has to hold for a minute again.
+  squash-merge. After a deploy the Durable Object can run the old code for 2–3 minutes before it restarts; state survives.
 - Worker secrets, set once with `wrangler secret put`: `KALSHI_API_KEY_ID`, `KALSHI_PRIVATE_KEY_B64`.
 - `.github/workflows/priors.yml` refreshes player expectations in R2 (`nfl/priors.json`) nightly in season.
 - Verify: `curl -s https://game-pal.reloru.workers.dev/api/status` → `build` = merged SHA, `st.errors` empty, `next` lists
