@@ -17,6 +17,12 @@ def pack(path):
         walk(t["tree_structure"]); trees.append([F, T, L, R, V])
     return b, trees
 
+def pack_xp(out):
+    """Expected pass rate for the live pass-heavy check (src/nfl/tilt.js), with parity cases."""
+    from xpass import F, rows
+    b, trees = pack(DATA / "m_xp.txt"); json.dump({"version": "xp-1", "features": F, "trees": trees}, open(out, "w"), separators=(",", ":")); d = rows(2026); d = d[d.down.notna() & d.yl.notna()].fillna({"diff": 0, "spread": 0, "ou": 45}).sample(40, random_state=2)
+    json.dump([{"x": {k: float(v) for k, v in zip(F, r)}, "p": round(float(np.clip(p, .02, .98)), 6)} for r, p in zip(d[F].to_numpy(), b.predict(d[F]))], open(__file__.replace("research/export.py", "tests/fixtures/xp_cases.json"), "w"), separators=(",", ":")); print(out, len(trees), "trees")
+if __name__ == "__main__" and sys.argv[1] == "xp": pack_xp(sys.argv[2]); sys.exit()
 if __name__ == "__main__":
     tag, ver, blend, out = sys.argv[1:5]; M = {"version": ver, "blend": json.load(open(blend)), "rgrid": RGRID.tolist(), "models": {}}; cases = []
     for k in [*SPECS, *GSPECS]:

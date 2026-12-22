@@ -5,8 +5,11 @@ from concurrent.futures import ProcessPoolExecutor
 from states import DATA, positions
 from usage import load, plays
 TAG = sys.argv[2] if len(sys.argv) > 2 else ""
+LIVE = TAG == "live"
 def base(y):
-    x = plays(load(y), positions()); x = x[x.xpass.notna()]; x["dev"] = x.qb_dropback - x.xpass; g = x.groupby(["game_id", "posteam", "season", "game_date"]).dev.agg(["sum", "size"]).reset_index(); return x[["game_id", "posteam", "row", "ts", "qtr", "game_seconds_remaining", "xpass", "qb_dropback", "epa", "passer_player_id", "rusher_player_id", "qbrun", "fixed_drive", "season"]], g
+    x = plays(load(y), positions())
+    if LIVE: x = x.drop(columns="xpass").merge(pd.read_parquet(DATA / f"xp_{y}.parquet").rename(columns={"xp": "xpass"}), on=["game_id", "row"], how="left")     # the number the live runner can compute (xpass.py)
+    x = x[x.xpass.notna()]; x["dev"] = x.qb_dropback - x.xpass; g = x.groupby(["game_id", "posteam", "season", "game_date"]).dev.agg(["sum", "size"]).reset_index(); return x[["game_id", "posteam", "row", "ts", "qtr", "game_seconds_remaining", "xpass", "qb_dropback", "epa", "passer_player_id", "rusher_player_id", "qbrun", "fixed_drive", "season"]], g
 def run(a):
     y, z0, hab = a; x, _ = base(y); x = x.merge(hab, on=["game_id", "posteam"]); x["p"] = (x.xpass + x.habit).clip(.05, .97); x = x[x.qtr <= 4]; out = []
     for (gid, tm), g in x.groupby(["game_id", "posteam"], sort=False):

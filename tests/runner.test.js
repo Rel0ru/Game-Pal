@@ -1,6 +1,6 @@
 import test from 'node:test'; import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs';
 import { parseSummary, situation } from '../src/venues/espn.js'; import { parseMarket, label } from '../src/nfl/markets.js'; import { agree, situationLine, whyLine, history } from '../src/nfl/words.js';
-import { blendYes, sides, segment, honest, wantsAlert } from '../src/nfl/chance.js'; import { nameKey, sameName, Priors } from '../src/nfl/priors.js'; import { buildState } from '../src/nfl/state.js'; import { takeover, describe, goalLinePlays } from '../src/nfl/goalline.js'; import { kalshiBook } from '../src/lib/books.js';
+import { blendYes, sides, segment, honest, wantsAlert } from '../src/nfl/chance.js'; import { nameKey, sameName, Priors } from '../src/nfl/priors.js'; import { buildState } from '../src/nfl/state.js'; import { sequences, describe, goalLinePlays } from '../src/nfl/goalline.js'; import { passHeavy, lowLine, offense, ExpectedPass } from '../src/nfl/tilt.js'; import { trialNote } from '../src/nfl/words.js'; import { SAMPLES } from '../src/tests-once.js'; import { kalshiBook } from '../src/lib/books.js';
 const D = JSON.parse(readFileSync(new URL('./replay/data.json', import.meta.url))), B = JSON.parse(readFileSync(new URL('../public/model/nfl_v1.json', import.meta.url))).blend, G = { key: D.key, home: 'LAR', away: 'DAL' };
 const sum = (name, state = 'in') => ({ header: { id: 'e1', competitions: [{ status: { type: { state, name }, period: 2, displayClock: '0:00' }, competitors: D.competitors.map(c => ({ ...c, score: String(c.homeAway === 'home' ? D.hs : D.as) })) }] }, pickcenter: D.pickcenter, drives: { previous: D.drives }, boxscore: { players: D.players } });
 test('ESPN halftime summary: box, score, line, and who receives the second-half kickoff', () => {
@@ -37,6 +37,7 @@ test('order book: a YES ask is a NO bid', () => { const b = kalshiBook({ orderbo
 test('alert wording', () => {
   assert.equal(situationLine({ home: 'LAR', away: 'DAL', hs: 7, as: 13, half: true }), 'DAL 13, LAR 7, halftime'); assert.equal(situationLine({ home: 'LAR', away: 'DAL', hs: 7, as: 7, period: 3, clock: 65 }), 'DAL–LAR tied 7–7, 3rd 1:05');
   assert.equal(whyLine({ m: { kind: 'RUYD' }, row: { car: 5 }, cur: 16, need: 4 }), 'Has 16 rushing yards on 5 carries, needs 4 more.'); assert.equal(whyLine({ m: { kind: 'TD' }, row: {}, cur: 1, need: 1 }), 'Has 1 touchdown, needs 1 more.'); assert.match(history({ side: 'no', p: .8 }), /fell short 80%/);
+  assert.equal(whyLine({ m: { kind: 'CAR' }, row: {}, cur: 1, need: 9 }), 'Has 1 carry, needs 9 more.'); assert.equal(whyLine({ m: { kind: 'RUYD' }, row: { car: 1 }, cur: 1, need: 3 }), 'Has 1 rushing yard on 1 carry, needs 3 more.');
 });
 test('core helpers: teams, ESPN day, and a gap that must hold a full minute at a steady price', async () => {
   const src = readFileSync(new URL('../src/core.js', import.meta.url), 'utf8').replace(/^import .*$/gm, '').replace(/export class Core[\s\S]*?\n}\n/, '');   // Core itself needs workerd; tests/replay covers it
@@ -52,13 +53,32 @@ test('play-text names match box-score names', () => {
   for (const [a, b] of [['D.Prescott', 'Dak Prescott'], ['Bi.Robinson', 'Bijan Robinson'], ['C.Rodriguez', 'Chris Rodriguez Jr.'], ['A.St. Brown', 'Amon-Ra St. Brown'], ['Jalen Hurts', 'Jalen Hurts']]) assert.ok(sameName(a, b), `${a} ${b}`);
   for (const [a, b] of [['Bi.Robinson', 'Brian Robinson Jr.'], ['J.Williams', 'Jameson Willis'], ['D.Prescott', 'Tad Prescott']]) assert.ok(!sameName(a, b), `${a} ${b}`);
 });
-test('goal line: runner stopped, then the quarterback runs in the next two, by halftime', () => {
-  const plays = parseSummary(sum('STATUS_HALFTIME')).goal.filter(p => p.team === 'DAL'), qb = w => w === 'D.Prescott' || w === 'Jalen Hurts', full = w => ({ 'D.Prescott': 'Dak Prescott', 'J.Williams': 'Javonte Williams' })[w];
-  const hit = takeover(plays, qb); assert.deepEqual(hit, { qb: 'D.Prescott', runner: 'J.Williams' });
-  assert.deepEqual(describe(hit, plays, full), { title: 'Dak Prescott ran in two at the goal line after Javonte Williams was stopped', plays: ['Q2 11:19: Javonte Williams, no gain from the 1', 'Q2 10:36: Dak Prescott, touchdown from the 1', 'Q2 0:23: Dak Prescott, touchdown from the 1'] });
-  assert.equal(takeover(plays.slice(1), qb), null, 'no runner stopped first'); assert.equal(takeover(plays.slice(0, 2), qb), null, 'only one'); assert.equal(takeover([...plays.slice(0, 2), { ...plays[0], who: 'M.Davis' }, plays[2]], qb), null, 'a handoff in between');
-  assert.equal(takeover(plays.map(p => (p.c === '0:23' ? { ...p, q: 3 } : p)), qb), null, 'second one after halftime'); assert.equal(takeover([plays[0], plays[1], { ...plays[2], td: false }], qb), null, 'second one stopped');
+test('goal line: runner stopped, then the quarterback runs in the next carry there, through the 3rd quarter', () => {
+  const plays = parseSummary(sum('STATUS_HALFTIME')).goal.filter(p => p.team === 'DAL'), full = w => ({ 'D.Prescott': 'Dak Prescott', 'J.Williams': 'Javonte Williams' })[w] || w, qb = w => full(w) === 'Dak Prescott';
+  assert.deepEqual(sequences(plays.slice(0, 2), qb, full), [{ qb: 'D.Prescott', runner: 'J.Williams', next: false }]); const [hit] = sequences(plays, qb, full); assert.equal(hit.next, true);
+  assert.equal(describe({ ...hit, next: false }, plays.slice(0, 2), full).title, 'Goal line: Dak Prescott ran it in after Javonte Williams was stopped');
+  assert.deepEqual(describe(hit, plays, full), { title: 'Goal line update: Dak Prescott ran in the next one too', plays: ['Q2 11:19: Javonte Williams, no gain from the 1', 'Q2 10:36: Dak Prescott, touchdown from the 1', 'Q2 0:23: Dak Prescott, touchdown from the 1'] });
+  assert.equal(sequences([plays[0], plays[1], { ...plays[2], who: 'Dak Prescott' }], qb, full)[0].next, true, 'two spellings of one name');
+  assert.deepEqual(sequences(plays.slice(1), qb, full), [], 'no runner stopped first'); assert.deepEqual(sequences([plays[0], { ...plays[0], who: 'M.Davis', td: true }, plays[1]], qb, full), [], 'another runner had the next carry'); assert.deepEqual(sequences([plays[0], { ...plays[1], td: false }], qb, full), [], 'quarterback stopped');
+  assert.equal(sequences([plays[0], { ...plays[1], q: 3 }], qb, full).length, 1); assert.deepEqual(sequences([plays[0], { ...plays[1], q: 4 }], qb, full), [], '4th quarter');
   const one = (type, text, down = 1) => goalLinePlays([{ team: { id: '1' }, plays: [{ type: { text: type }, text, period: { number: 1 }, clock: { displayValue: '9:00' }, start: { yardsToEndzone: 1, down, team: { id: '1' } } }] }], { 1: 'PHI' })[0];
   assert.deepEqual([one('Rushing Touchdown', 'Jalen Hurts 1 Yd Rush J.Elliott').who, one('Rushing Touchdown', 'Jalen Hurts 1 Yd Rush J.Elliott').td], ['Jalen Hurts', true]);
   assert.equal(one('Passing Touchdown', 'J.Allen pass short left to D.Moore for 1 yard, TOUCHDOWN. TWO-POINT CONVERSION ATTEMPT. J.Allen rushes left guard. ATTEMPT SUCCEEDS.').run, false); assert.equal(one('Penalty', 'D.Swift right guard for 1 yard, TOUCHDOWN NULLIFIED by Penalty. No Play.'), undefined); assert.equal(one('Rush', 'J.Hurts kneels to KC 2 for -1 yards.'), undefined);
 });
+test('trial: expected pass rate matches research, and the 1st-quarter rule', () => {
+  const xp = new ExpectedPass(JSON.parse(readFileSync(new URL('../public/model/xp_v1.json', import.meta.url)))); for (const c of JSON.parse(readFileSync(new URL('./fixtures/xp_cases.json', import.meta.url)))) assert.ok(Math.abs(xp.rate({ ...c.x, q: c.x.qtr }) - c.p) < 2e-4);
+  const p = (pass, t = 3000, q = 1) => ({ q, t, half: t - 1800, down: 1, togo: 10, yl: 60, diff: 0, home: 1, pass, qb: pass ? 'J.Love' : null }), L = { spread: 0, ou: 45 }, run = a => passHeavy(a, L, 0, xp);
+  assert.equal(run(Array(11).fill(p(true))), null, 'needs 12 plays'); const h = run(Array(14).fill(p(true))); assert.equal(h.n, 12); assert.equal(h.passes, 12); assert.equal(h.qb, 'J.Love'); assert.ok(h.expected > 4 && h.expected < 8, h.expected);
+  assert.equal(run([...Array(20)].map((_, i) => p(i % 2 === 0))), null, 'balanced'); assert.equal(run([...Array(11).fill(p(true)), p(false)]), null, 'must fire on a pass'); assert.equal(run(Array(14).fill(p(true, 2600, 2))), null, '2nd quarter');
+});
+test('trial: plays counted the way research counts them', () => {
+  const pl = (type, text, o = {}) => ({ type: { text: type }, text, period: { number: 1 }, clock: { displayValue: '9:00' }, homeScore: 0, awayScore: 0, start: { down: 1, distance: 10, yardsToEndzone: 60, team: { id: '1' } }, ...o }), run = ps => offense([{ team: { id: '1' }, plays: ps }], { 1: 'GB', 2: 'PIT' }, '2');
+  const out = run([pl('Rush', 'J.Jacobs up the middle for 3 yards'), pl('Pass Incompletion', '(Shotgun) J.Love pass incomplete deep left'), pl('Sack', 'J.Love sacked at PIT 40 for -6 yards'), pl('Rush', 'J.Love scrambles right end for 9 yards'), pl('Rush', 'J.Love kneels to GB 30 for -1 yards'), pl('Pass Incompletion', 'J.Love spiked the ball'), pl('Penalty', 'PENALTY on GB, False Start - No Play.'), pl('Timeout', 'Timeout #1 by GB'), pl('Punt', 'D.Whelan punts 44 yards')]);
+  assert.deepEqual(out.map(p => p.pass), [false, true, true, true]); assert.equal(out[1].qb, 'J.Love');
+  const sc = run([pl('Passing Touchdown', 'J.Love pass deep right to C.Watson for 40 yards, TOUCHDOWN.', { awayScore: 7 }), pl('Rush', 'J.Jacobs left end for 2 yards', { awayScore: 7 })]); assert.deepEqual(sc.map(p => p.diff), [0, 7], 'score before each play');
+});
+test('trial: the low line named, and its wording', () => {
+  const l = (line, ask) => ({ line, ask }); assert.equal(lowLine([l(175, .94), l(200, .88), l(225, .79), l(250, .6)]).line, 200); assert.equal(lowLine([l(175, .97), l(225, .74), l(250, .66), l(275, .5)]).line, 250); assert.equal(lowLine([l(300, .4)]), null);
+  const n = trialNote({ team: 'GB', qb: 'Jordan Love', yards: 72, passes: 11, n: 13, expected: 8.2, low: l(225, .84), line: 'GB 7, PIT 3, 1st 1:57' }); assert.equal(n.title, 'Trial: Jordan Love 225+ passing yards, YES at 84¢'); assert.equal(n.body, 'GB threw on 11 of its first 13 plays; about 8 is normal. Jordan Love has 72 passing yards. GB 7, PIT 3, 1st 1:57. Promising in testing, not proven.');
+});
+test('every alert kind starts with its label', () => { assert.deepEqual(SAMPLES.map(s => s.title.split(':')[0]), ['Price', 'Trial', 'Goal line']); for (const s of SAMPLES) assert.match(s.title, /test alert$/); });
