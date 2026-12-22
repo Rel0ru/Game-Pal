@@ -12,6 +12,9 @@ if __name__ == "__main__":
     v = pd.read_parquet(DATA / "nfl_mk25.parquet", columns=["ticker", "volume"]); m = m.merge(v, on="ticker"); m = m[m.volume >= 300]
     k = pd.read_parquet(DATA / "gs_full_2025.parquet", columns=["game_id", "ts"]); k = k[k.ts > 0].groupby("game_id").ts.agg(t0="min", t1="max").reset_index(); m = m.merge(k, on="game_id")
     gs = list(m.game_id.unique()); np.random.default_rng(7).shuffle(gs); print(len(m), "markets", len(gs), "games", m.groupby("kind").size().to_dict(), flush=True)
+    if "--core" in sys.argv:      # only the lines the switch tests need: passing yards, rushing yards, quarterback touchdowns
+        from states import positions
+        m = m[m.kind.isin(["PAYD", "RUYD"]) | ((m.kind == "TD") & m.player.map(positions()).eq("QB"))]
     if "--count" in sys.argv: sys.exit()
     def f(r):
         try: return [row(r.ticker, c) for c in kget(f"/historical/markets/{r.ticker}/candlesticks", start_ts=int(r.t0) // 60 * 60 - 300, end_ts=int(r.t1) // 60 * 60 + 300, period_interval=1)["candlesticks"]]

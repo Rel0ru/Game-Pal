@@ -7,7 +7,7 @@ from states import DATA
 from switches import events
 from fetch_quotes import COLS
 AFF = {"GL": ["TD", "RUYD", "CAR"], "SY": ["CAR", "RUYD", "RRYD", "TD"], "CAR": ["CAR", "RUYD", "RRYD", "TD", "REC"], "TGT": ["REC", "REYD", "RRYD", "TD"], "QBR": ["RUYD", "CAR", "TD", "PAYD", "PATD", "PATT"]}
-AFF |= {"PASS": ["PATT", "PCMP", "PAYD", "PATD"], "RUN": ["CAR", "RUYD"], "PASS-rb": ["CAR", "RUYD"], "RUN-qb": ["PATT", "PCMP", "PAYD", "PATD"], "QBR-pass": ["PAYD", "PATT", "PCMP", "PATD"]}
+AFF |= {"PASS-wr": ["REC", "REYD"], "RUN-wr": ["REC", "REYD"], "PASS": ["PATT", "PCMP", "PAYD", "PATD"], "RUN": ["CAR", "RUYD"], "PASS-rb": ["CAR", "RUYD"], "RUN-qb": ["PATT", "PCMP", "PAYD", "PATD"], "QBR-pass": ["PAYD", "PATT", "PCMP", "PATD"]}
 STAT = {"TD": ["td"], "RUYD": ["ruyd"], "REYD": ["reyd"], "REC": ["rec"], "RRYD": ["ruyd", "reyd"], "PAYD": ["payd"], "PATD": ["patd"], "PATT": ["patt"], "PCMP": ["pcmp"], "CAR": ["car"]}
 FEED = 25
 TAG = sys.argv[3] if len(sys.argv) > 3 else ""
@@ -24,7 +24,11 @@ def with_displaced(e, y):
 def team_events(e, y):
     """Pass- or run-heavy teams, and the passing side of a quarterback-run switch, as extra rows."""
     t = pd.read_parquet(DATA / f"tend{TAG}_{y}.parquet"); mk = lambda d, s, who, pos, dr: d.assign(s=s, who=d[who], pos=pos, tpos=pos, dir=dr).dropna(subset=["who"]); p, r = t[t.s == "PASS"], t[t.s == "RUN"]; q = e[(e.s == "QBR") & (e.dir == "up")].assign(s="QBR-pass", dir="down")
-    return pd.concat([e, q, mk(p, "PASS", "qb", "QB", "up"), mk(p, "PASS-rb", "rb", "RB", "down"), mk(r, "RUN", "rb", "RB", "up"), mk(r, "RUN-qb", "qb", "QB", "down")], ignore_index=True)
+    u = pd.read_parquet(DATA / f"us_{y}.parquet", columns=["game_id", "team", "row", "who", "pos", "ps", "k", "i", "s"]); u = u[u.s == "TGT"].sort_values("row"); w = []
+    for sg, d in (("PASS-wr", p), ("RUN-wr", r)):      # his three likeliest targets then: season share and this game's, at the fitted balance (season worth 85 targets)
+        z = pd.merge_asof(u, d[["game_id", "team", "row"]].assign(ev=d.row).sort_values("row"), on="row", by=["game_id", "team"], direction="forward").dropna(subset=["ev"]); z = z.sort_values("row").drop_duplicates(["game_id", "team", "who"], keep="last"); z["sh"] = (85 * z.ps + z.k) / (85 + z.i)
+        z = z[z.pos != "QB"].sort_values("sh", ascending=False).groupby(["game_id", "team"]).head(3); w.append(d.merge(z[["game_id", "team", "who", "pos"]], on=["game_id", "team"]).assign(s=sg, tpos="WR", dir="up" if sg == "PASS-wr" else "down"))
+    return pd.concat([e, q, *w, mk(p, "PASS", "qb", "QB", "up"), mk(p, "PASS-rb", "rb", "RB", "down"), mk(r, "RUN", "rb", "RB", "up"), mk(r, "RUN-qb", "qb", "QB", "down")], ignore_index=True)
 def bets(which, alpha):
     y = 2025 if which == "2025" else 2026; e = events(y, alpha); q = quotes(which); m = pd.read_parquet(DATA / f"mk_{y}.parquet"); m = m[m.player.notna() & m.line.notna() & m.ticker.isin(set(q.ticker))]; e = e[e.game_id.isin(set(m.game_id))]; e = with_displaced(e, y); e = e[["s", "game_id", "team", "row", "who", "pos", "tpos", "dir", "ps", "K", "N", "G", "pv", "bal", "working", "qtr", "t"]]; e = team_events(e, y); e = e[e.game_id.isin(set(m.game_id))].drop(columns=["ts", "n", "over", "later", "fn", "qb", "rb", "season"], errors="ignore")     # drop columns the box score also uses
     ts = pd.read_parquet(DATA / f"us_ok_{y}.parquet", columns=["game_id", "team", "row", "ts"]); e = e.merge(ts, on=["game_id", "team", "row"]); e = e[e.ts > 0]; e["known"] = e.ts + FEED; e["play"] = e.row + 1
