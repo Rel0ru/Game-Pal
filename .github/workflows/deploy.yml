@@ -16,11 +16,11 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: node scripts/check.mjs
-      - run: node --test
+      - run: node --test tests/*.test.js
       - uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: "4.172.1"
-          # Venue keys and ADMIN_TOKEN are Worker secrets set once with `wrangler secret put`; deploys keep them.
+          # The Kalshi key is a Worker secret set once with `wrangler secret put`; deploys keep it.
           command: deploy --var BUILD:${{ github.sha }} --var BUILD_N:${{ github.run_number }}

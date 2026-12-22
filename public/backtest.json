@@ -1,0 +1,40 @@
+{
+ "rows": [
+  {
+   "name": "Games used to build the rule",
+   "n": 1082,
+   "games": 166,
+   "ask": 0.4895,
+   "chance": 0.5564,
+   "hit": 0.5767,
+   "interval": [
+    0.054,
+    0.123
+   ]
+  },
+  {
+   "name": "48 games it had never seen",
+   "n": 181,
+   "games": 43,
+   "ask": 0.493,
+   "chance": 0.5583,
+   "hit": 0.5801,
+   "interval": [
+    -0.004,
+    0.177
+   ]
+  },
+  {
+   "name": "2025 season (few trades to test on)",
+   "n": 27,
+   "games": 18,
+   "ask": 0.4152,
+   "chance": 0.4952,
+   "hit": 0.5185,
+   "interval": [
+    -0.101,
+    0.264
+   ]
+  }
+ ]
+}

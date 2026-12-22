@@ -1,86 +1,74 @@
-# Game-Pal Market Lab
+# Game-Pal
 
-An experimental research app for prediction markets on **Kalshi** and **Polymarket US**. It looks for patterns that
-ordinary analysis misses, tests them on data they were not discovered on, and turns the ones that hold up into live
-signals. Every signal shows its own record: each emission is logged at the price seen and scored at settlement,
-failures included.
+Finds Kalshi prices that look wrong during live NFL games and sends an alert to your phone while you can still buy.
 
-Live at **https://game-pal.reloru.workers.dev** (Cloudflare Workers).
+Live at **https://game-pal.reloru.workers.dev**. On an iPhone, add it to the Home Screen, open it from there and tap
+**Turn on alerts** (iOS only allows notifications for apps on the Home Screen).
 
 ## What it does
 
-- **Now**: live opportunities, net of taker fees at 10 contracts (Polymarket US at the app's Tier 1 fee, Θ = 0.11),
-  each with its signal's forward record.
-- **Signals**: every signal's frozen rule, risk, the research behind it and how it has held up.
-- **Research**: the pre-registered hypotheses, what passed and what failed, the calibration chart and every test run.
-- **Twins**: contracts matched across venues (NBA/NHL/college basketball moneylines, crypto 15-minute windows).
-- **Auto**: paper trading against fresh order books under hard limits (per order, daily loss, total exposure, orders
-  per hour) and a kill switch, all editable; every order attempt is logged. Live trading is off: the Kalshi key is
-  read-only and live mode requires a trading key and the owner's explicit approval.
+During games, every 12 seconds, it reads the box score, score and clock and compares every player prop on Kalshi
+(touchdowns, rushing, receiving and passing yards, receptions, passing touchdowns, attempts, completions, carries) with
+what happened to players in the same spot since 2013.
 
-## Signals (v1)
+- **Live** lists flagged prices, and for each game the five widest gaps between price and chance.
+- **Record** scores every flag when Kalshi settles it, and also every price it saw at the end of the 1st quarter,
+  halftime and the end of the 3rd, so the probabilities can be checked against results.
+- An alert names the bet, the ask, the chance and why, and opens the market in Kalshi with the side selected.
 
-| Id | Family | Idea |
-|---|---|---|
-| K-LADDER | structural | "above X" / "below X" strikes on one underlying priced out of order: a pair that pays at least $1 |
-| K-MUTEX-NO | structural | mutually exclusive outcomes whose YES bids sum above $1: NO on all of them |
-| K-BRACKET-YES | structural | a complete bracket set that costs less than $1 to buy in full |
-| XV-ARB | cross-venue | the same outcome on both venues, YES on one + NO on the other below $1 after fees |
-| XV-GAP | cross-venue | the venues disagree by 4 cents or more: which one is right? |
-| CAL-SURFACE | research | near close, the historical realized rate for (category, horizon, price) beats the live ask |
-| LATE-FAV | research | a favorite whose last trade is stale in the final hours before close |
+## How a chance is estimated
 
-## Research protocol
+1. **History.** Gradient-boosted models trained on nflverse play-by-play (2013–2024) give the share of players in this
+   spot who went on to clear the line: current stats, usage, clock, score, field position, injuries, the betting line, and
+   the player's expected workload. The workload is set so the model agrees with Kalshi's own prices at kickoff.
+2. **Price.** Where history and the price disagree, the price is usually closer, so the two are blended, with weights
+   fitted per stat. Quarterback rushing leans on history the most.
+3. **Honesty cut.** Only half of the remaining gap held up in testing, so only half is shown.
 
-`research/registry.json` is written before any outcome analysis. Kalshi history (154.5M trades, June 2021 to January
-2026, Hugging Face `TrevorJS/kalshi-trades`, CC-BY-4.0) is split by close date into discovery (before July 2025),
-validation (July to October 2025) and a lockbox (November 2025 to January 2026) that is opened once per hypothesis
-after its rule is frozen. Features at 7d/1d/6h/1h/10m before close use only trades before that moment. Costs: Kalshi
-taker fee plus a one-cent spread penalty. Events are weighted equally and confidence intervals come from an
-event-clustered bootstrap; all registered tests are Holm-corrected together. The live ledger is the final,
-forward-only test.
+A price is flagged when the blended gap is at least 8 points for a full minute and the ask is still there on a fresh
+order book. An alert needs 15 points, or 8 at halftime. Nothing is flagged while ESPN and Kalshi's own feed disagree on
+the score, quarter, clock or the player's stat, or while the player is hurt.
 
-Results so far (the Research tab has every test, including the failures):
+## Evidence
 
-- **The near-close calibration edge did not survive real execution.** On validation, a calibration surface by
-  category, horizon and price earned +4.3% per dollar priced at last trade + 1 cent, and the lockbox repeated it
-  (+3%). Re-priced at the real ask from Kalshi's 1-minute candles, it lost 3–8% per dollar on both splits. Median
-  asks sit 2–3 cents above the last trade near close, half the sampled entries had no quote at all, and the apparent
-  profit came from rows whose last trade hit the bid (bid-ask bounce). Horizon-dependent calibration itself is
-  already in the literature (Le 2026; Moshrefi 2026); the negative execution result is this project's addition.
-- Stale favorites, fading 1h moves, following or fading taker flow, round-number anchoring, overnight pricing and
-  volume surges all failed on validation or the lockbox.
-- Prices are under-confident 10 minutes before close in all three periods (slope 1.23 / 1.32 / 1.14), but not in a
-  way that can be bought at the ask.
-- What remains live: guaranteed-payoff structures (strike ladders, mutually exclusive baskets, complete brackets,
-  cross-venue locks), each verified on fresh order books and by an AI reading of the contracts' rules before it
-  counts, plus venue disagreement between Kalshi and Polymarket US. The app archives per-minute twin quotes for the
-  lead-lag study (H016).
+Bets priced at the real ask one minute after the alert, one per market. 2026 uses Kalshi's minute-by-minute quotes; 2025
+uses executed trades from [TrevorJS/kalshi-trades](https://huggingface.co/datasets/TrevorJS/kalshi-trades).
 
-## AI steps
+| Alert rule on | Bets | Average ask | Chance shown | Hit | Hit minus ask (95% interval) |
+|---|---|---|---|---|---|
+| 176 games of 2026 used to build it | 1,082 | 49.0¢ | 55.6% | 57.7% | +8.7 (5.4 to 12.3) |
+| 48 games of 2026 it had never seen | 181 | 49.3¢ | 55.8% | 58.0% | +8.7 (−0.4 to 17.7) |
+| 2025 season | 27 | 41.5¢ | 49.5% | 51.9% | +10.3 (−10.1 to 26.4) |
 
-- Rules entailment (`src/ai.js`): before a ladder signal counts, an AI reads both contracts' settlement rules and must
-  agree that the unlikely contract's YES implies the likely one's. Name-match cross-venue pairs get the same reading of
-  Kalshi's rules against the Polymarket US description. Runs on Workers AI (`gpt-oss-120b`), or on Claude through
-  the owner's VM bridge (`bridge/`) when it is installed.
+What testing ruled out:
+
+- **The raw model.** On its own it finds plenty of "bargains", but running-back yardage bets it put at 60% hit 42% of the
+  time, against a 41¢ ask (1,638 bets). The price already knew.
+- **Game winner, spread and total prices.** History added nothing to them. They are shown, never flagged.
+- **A lower bar for quarterback rushing.** Better than the price in development, worse on the unseen games.
+
+The two bets that prompted this, Dak Prescott at the Rams on 2026-12-20 (both hit):
+
+- **3+ touchdowns at 7–8¢** after two rushing touchdowns by halftime was fairly priced. Since 2013, 32 quarterbacks had
+  exactly two rushing touchdowns at the half; 2 got a third.
+- **20+ rushing yards at 39–47¢** with 16 at the half was a little cheap: about 50% at halftime. That is under the bar
+  for a flag, so it shows among the widest gaps.
 
 ## Architecture
 
-- `src/index.js`: Worker. Serves `public/`, routes `/api/*` to the Core Durable Object, cron every minute keeps the
-  objects' alarm loops alive. Admin routes need the `ADMIN_TOKEN` secret.
-- `src/feeds/kalshiFeed.js`: Kalshi markets near close (every minute), the full open universe (every 20 minutes,
-  checked page by page), and the public trade tape (every minute, archived to R2 every 10 minutes).
-- `src/feeds/polyFeed.js`: Polymarket US moneyline and crypto catalog (every 2 hours) and order books for matched
-  markets (every minute).
-- `src/core.js`: SQLite ledger of emissions, twins, strategies, paper orders and positions, risk limits, audit log.
-- R2 bucket `game-pal-lake`: trade tape, quote snapshots, twin quotes (for the lead-lag study), research results and
-  the frozen live model.
-- `research/`: the Python research pipeline (DuckDB over the Hugging Face corpus) and `publish.py`.
+- `src/core.js`: one Durable Object. An alarm loop ticks through games; a one-minute cron re-arms it if it ever stops.
+  Schedule, pregame prices, comparison, flags, alerts, settlement, and a phone notice if live stats stop.
+- `src/venues/`: Kalshi (signed REST) and ESPN. `src/nfl/`: features, model, blend, market parsing, wording.
+  `src/push.js`: Web Push. `src/archive.js`: one-time move of the retired Market Lab ledger to R2.
+- `public/`: the app, the model and the test results. `research/`: how the model is built and tested.
+- R2 bucket `game-pal-lake`: nightly player data, every live comparison (`nfl/eval/`), the old ledger (`archive/`).
+
+It runs on Cloudflare rather than a VM: both feeds answer in under 100 ms from there, the loop restarts itself, and
+state survives restarts and deploys.
 
 ## Deploy
 
-Pushes to `main` run `.github/workflows/deploy.yml`: syntax check, tests, then `wrangler deploy`. The venue keys and
-`ADMIN_TOKEN` are Worker secrets set once with `wrangler secret put`. Research results are published to R2 by
-`python3 research/publish.py --remote`; `research.yml` reruns the pipeline on demand.
+Pushes to `main` run `.github/workflows/deploy.yml`: syntax check, tests, then `wrangler deploy`. The Kalshi key is a
+Worker secret. `.github/workflows/priors.yml` refreshes player data every morning in season.
 
-Confirm a deploy: `curl -s https://game-pal.reloru.workers.dev/api/status` returns `build` equal to the merged commit.
+Confirm: `curl -s https://game-pal.reloru.workers.dev/api/status` returns `build` equal to the merged commit.
