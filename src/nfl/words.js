@@ -21,9 +21,15 @@ export function situationLine(b) {
 // x: candidate {m, row, cur, need}
 export function whyLine(x) {
   if (isGameKind(x.m.kind)) return '';
-  const noun = NOUN[x.m.kind], one = n => (n === 1 ? noun.replace(/touchdowns$/, 'touchdown').replace(/s$/, '') : noun);
+  const noun = NOUN[x.m.kind], one = n => (n === 1 ? noun.replace(/ies$/, 'y').replace(/s$/, '') : noun);
   const r = x.row, vol = x.m.kind === 'RUYD' ? ` on ${r.car} carries` : x.m.kind === 'REYD' || x.m.kind === 'REC' ? ` on ${r.tgt} targets` : x.m.kind === 'PAYD' ? ` on ${r.patt} throws` : '';
-  return `Has ${x.cur} ${x.cur === 0 ? noun : one(x.cur)}${vol.replace(/^( on 1) (\w+)s$/, '$1 $2')}, needs ${x.need} more.`;
+  return `Has ${x.cur} ${x.cur === 0 ? noun : one(x.cur)}${vol.replace(/^ on 1 carries$/, ' on 1 carry').replace(/^( on 1) (\w+)s$/, '$1 $2')}, needs ${x.need} more.`;
 }
 // The raw historical rate for the side being bought
 export const history = x => (x.side === 'yes' ? `players in this spot got there ${Math.round(x.p * 100)}% of the time` : `players in this spot fell short ${Math.round(x.p * 100)}% of the time`);
+// Trial alert: what the team did, then the low line. low: {line, ask} or null
+export function trialNote({ team, qb, yards, passes, n, expected, low, line }) {
+  const did = `${team} threw on ${passes} of its first ${n} plays; about ${Math.round(expected)} is normal. ${qb} has ${yards} passing yards.`;
+  return low ? { title: `Trial: ${qb} ${low.line}+ passing yards, YES at ${+(low.ask * 100).toFixed(1)}¢`, body: `${did} ${line}. Promising in testing, not proven.` }
+    : { title: `Trial: ${team} came out pass-heavy`, body: `${did} ${line}. No low passing line is on offer from 65¢ to 95¢.` };
+}

@@ -1,6 +1,6 @@
-// One thing worth telling the owner as it happens: a runner is stopped inside the 5, then the quarterback runs in the
-// team's next two carries there, all by halftime. It reports the plays and nothing else. Only two such games were found
-// from 2013 to week 15 of 2026 (Eagles in the 2022 season's Super Bowl, Cowboys at Rams), too few for any rate or verdict.
+// Reports one goal-line sequence as plain plays, with no odds: a runner is stopped inside the 5 and the quarterback runs in
+// the team's next carry there, through the 3rd quarter. An update follows if he runs in the one after that too. It happened
+// in 224 team-games from 2013 to week 15 of 2026 (19 of them in 2026); the update in 12.
 const RUN = /([A-Z][A-Za-z]*\.\s?[A-Z][A-Za-z.'’-]+(?: [A-Z][A-Za-z'’-]+)?) (?:up the middle|left (?:end|tackle|guard)|right (?:end|tackle|guard)|scrambles|rushe[sd]|to [A-Z]{2,3} \d|for (?:no gain|-?\d))/;
 
 const SCORE = /^(.+?) -?\d+ Yds? (?:Run|Rush)\b/;      // how ESPN words some touchdowns: "Jalen Hurts 1 Yd Rush J.Elliott"
@@ -16,15 +16,16 @@ export function goalLinePlays(drives, byId) {
   }
   return out;
 }
-// plays: one team's list. isQB: short name -> boolean. Returns {qb, runner} or null.
-export function takeover(plays, isQB) {
-  const r = plays.filter(p => p.run);
-  for (let i = 0; i + 2 < r.length; i++) {
+// plays: one team's list. isQB: short name -> boolean. Every sequence so far: [{qb, runner, next}]; next = he ran in the
+// following carry there as well. full: short name -> box-score name (ESPN may write "J.Allen" once and "Josh Allen" next).
+export function sequences(plays, isQB, full = w => w) {
+  const r = plays.filter(p => p.run), out = [];
+  for (let i = 0; i + 1 < r.length; i++) {
     const [stop, a, b] = [r[i], r[i + 1], r[i + 2]];
-    if (!isQB(stop.who) && !stop.td && a.td && b.td && a.who === b.who && isQB(a.who) && b.q <= 2) return { qb: a.who, runner: stop.who };
+    if (!isQB(stop.who) && !stop.td && isQB(a.who) && a.td && a.q <= 3) out.push({ qb: a.who, runner: stop.who, next: !!b && b.td && full(b.who) === full(a.who) });
   }
-  return null;
+  return out;
 }
 const gained = p => (p.td ? 'touchdown' : p.yds === 0 ? 'no gain' : p.yds < 0 ? `lost ${-p.yds}` : `gained ${p.yds}`);
 export const playLine = (p, full) => `Q${p.q} ${p.c}: ${p.run ? `${full(p.who)}, ${gained(p)} from the ${p.yl}` : p.text}`;
-export function describe(hit, plays, full) { return { title: `${full(hit.qb)} ran in two at the goal line after ${full(hit.runner)} was stopped`, plays: plays.map(p => playLine(p, full)) }; }
+export function describe(hit, plays, full) { return { title: hit.next ? `Goal line update: ${full(hit.qb)} ran in the next one too` : `Goal line: ${full(hit.qb)} ran it in after ${full(hit.runner)} was stopped`, plays: plays.map(p => playLine(p, full)) }; }

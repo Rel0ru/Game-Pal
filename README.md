@@ -14,9 +14,14 @@ what happened to players in the same spot since 2013.
 - **Live** lists flagged prices, and for each game the five widest gaps between price and chance.
 - **Record** scores every flag when Kalshi settles it, and also every price it saw at the end of the 1st quarter,
   halftime and the end of the 3rd, so the probabilities can be checked against results.
-- An alert names the bet, the ask, the chance and why, and opens the market in Kalshi with the side selected.
+- Alerts come in three kinds, named in the title:
+  - **Price:** one prop whose price looks wrong. Names the bet, the ask, the chance and why.
+  - **Trial:** a team comes out far more pass-heavy than it normally is in the 1st quarter. Names one of the quarterback's
+    lower passing-yards lines. Promising in testing, not proven. One or two a week.
+  - **Goal line:** a runner is stopped inside the 5 and the quarterback runs in the team's next carry there, through the 3rd
+    quarter. An update follows if he runs in the next one too. Lists the plays, with no odds.
 
-## How a chance is estimated
+## How a Price chance is estimated
 
 1. **History.** Gradient-boosted models trained on nflverse play-by-play (2013–2024) give the share of players in this
    spot who went on to clear the line: current stats, usage, clock, score, field position, injuries, the betting line, and
@@ -34,7 +39,7 @@ the score, quarter, clock or the player's stat, or while the player is hurt.
 Bets priced at the real ask one minute after the alert, one per market. 2026 uses Kalshi's minute-by-minute quotes; 2025
 uses executed trades from [TrevorJS/kalshi-trades](https://huggingface.co/datasets/TrevorJS/kalshi-trades).
 
-| Alert rule on | Bets | Average ask | Chance shown | Hit | Hit minus ask (95% interval) |
+| Price alert rule on | Bets | Average ask | Chance shown | Hit | Hit minus ask (95% interval) |
 |---|---|---|---|---|---|
 | 176 games of 2026 used to build it | 1,082 | 49.0¢ | 55.6% | 57.7% | +8.7 (5.4 to 12.3) |
 | 48 games of 2026 it had never seen | 181 | 49.3¢ | 55.8% | 58.0% | +8.7 (−0.4 to 17.7) |
@@ -48,14 +53,29 @@ What testing ruled out:
 - **A lower bar for quarterback rushing.** Better than the price in development, worse on the unseen games.
 - **Mid-game switches.** New lead backs, goal-line backs, short yardage and targets showed no gap in the first 176 games.
   Pass-heavy teams, run-heavy teams and quarterback runs did, but failed all six planned tests on 206 unseen games
-  (`research/switch_plan.json`). One lead is unproven: a pass-heavy start in the 1st quarter, where passing overs hit 66%
-  at 47¢ in 16 unseen games.
+  (`research/switch_plan.json`). One lead became the Trial alert.
 
-The night that prompted this, Cowboys at Rams on 2026-12-20: Dallas ran four plays inside the 5. Javonte Williams was
-stopped at the 1, then Dak Prescott scored from the 1, the 1 and the 4. Only one earlier game since 2013 matches (runner
-stopped inside the 5, then the quarterback runs in the next two there, all by halftime): the Eagles in the 2022 season's
-Super Bowl. Both quarterbacks ran in another after halftime. Two games are too few for a rate or a verdict, so Game-Pal
-reports this one as it happens and lists the plays, with no odds (`src/nfl/goalline.js`).
+### Trial alerts: pass-heavy in the 1st quarter
+
+Found by narrowing one of the failed tests to the 1st quarter, so it carries about a 15% chance of being luck.
+`research/q1_pass.py` scores it against every other quarterback whose team had also run 12 plays, at that moment:
+
+| Passing-yards lines | Pass-heavy: price → hit | Others: price → hit |
+|---|---|---|
+| All, 10–90¢ | 49¢ → 69% (35 quarterbacks) | 48¢ → 47% (340) |
+| 66–80¢ | 74¢ → 89% (18) | 73¢ → 68% (222) |
+| 81–90¢ | 86¢ → 100% (19) | 86¢ → 85% (213) |
+| 91–97¢ | 94¢ → 100% (20) | 94¢ → 91% (149) |
+| The line the alert names | 84¢ → 96% (25 of 26) | 84¢ → 81% (304) |
+
+On unseen games the named line hit 10 of 11. The alert names the highest line asking 80–95¢, else the highest at 65–80¢.
+nflverse's expected pass rate comes out after games, so the live runner uses a stand-in (`research/xpass.py`). Run on
+ESPN's own play feed for all 509 games of 2025 and 2026, it fired on all 76 of the research cases at the same play, plus one.
+
+### Goal line
+
+The sequence came up in 224 team-games from 2013 to week 15 of 2026, 19 of them in 2026, and the quarterback ran in the next
+one too in 12. The live rule finds the same 19 from ESPN's feed.
 
 ## Architecture
 
@@ -63,7 +83,8 @@ reports this one as it happens and lists the plays, with no odds (`src/nfl/goall
   Schedule, pregame prices, comparison, flags, alerts, settlement, and a phone notice if live stats stop.
 - `src/venues/`: Kalshi (signed REST) and ESPN. `src/nfl/`: features, model, blend, market parsing, wording.
   `src/push.js`: Web Push. `src/archive.js`: one-time move of the retired Market Lab ledger to R2.
-- `public/`: the app, the model and the test results. `research/`: how the model is built and tested.
+- `src/nfl/tilt.js`: the pass-heavy check. `src/nfl/goalline.js`: the goal-line sequence.
+- `public/`: the app, the models and the test results. `research/`: how the model is built and tested.
 - R2 bucket `game-pal-lake`: nightly player data, every live comparison (`nfl/eval/`), the old ledger (`archive/`).
 
 It runs on Cloudflare rather than a VM: both feeds answer in under 100 ms from there, the loop restarts itself, and
