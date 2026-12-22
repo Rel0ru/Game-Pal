@@ -1,0 +1,16 @@
+{
+ "written": "2026-12-22, before scoring any switch on the confirmation games",
+ "discovery": "the 176 development games of 2026 (dev_games.json)",
+ "confirmation": "48 held-out 2026 games plus the 2025 season, with real bid/ask quotes from Kalshi. 2025 listed only touchdowns, rushing, receiving and passing yards, receptions and passing touchdowns",
+ "bet": "every line priced 10-90 cents with a spread of 10 cents or less, bought at the ask one minute after the switch shows in the box score; each switch and prop type counts once",
+ "triggers": {"pass/run tilt": "z >= 1.4 against expected pass rate plus the team's season habit, at least 12 plays", "player usage": "binomial tail <= 0.10 against season share"},
+ "pass_rule": "gap (hit minus ask) above zero in both the 2026 and the 2025 confirmation games, and Holm-adjusted one-sided p < 0.05 pooled over both",
+ "tests": {
+  "Pass-heavy: QB passing yards, attempts, completions over": {"s": "PASS", "kinds": ["PAYD", "PATT", "PCMP"], "discovery_gap": 0.10},
+  "Pass-heavy: lead back rushing yards, carries under": {"s": "PASS-rb", "kinds": ["CAR", "RUYD"], "discovery_gap": 0.129},
+  "Run-heavy: QB passing yards, attempts, completions under": {"s": "RUN-qb", "kinds": ["PAYD", "PATT", "PCMP"], "discovery_gap": 0.09},
+  "Run-heavy: lead back rushing yards, carries over": {"s": "RUN", "kinds": ["CAR", "RUYD"], "discovery_gap": 0.062},
+  "QB running more: his touchdown and rushing yards over": {"s": "QBR", "kinds": ["TD", "RUYD"], "discovery_gap": 0.098},
+  "QB running more: his passing yards, attempts, completions under": {"s": "QBR-pass", "kinds": ["PAYD", "PATT", "PCMP"], "discovery_gap": 0.08}
+ }
+}
