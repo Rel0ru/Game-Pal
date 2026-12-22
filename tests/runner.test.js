@@ -1,6 +1,6 @@
 import test from 'node:test'; import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs';
 import { parseSummary, situation } from '../src/venues/espn.js'; import { parseMarket, label } from '../src/nfl/markets.js'; import { agree, situationLine, whyLine, history } from '../src/nfl/words.js';
-import { blendYes, sides, segment, honest, wantsAlert } from '../src/nfl/chance.js'; import { nameKey, Priors } from '../src/nfl/priors.js'; import { buildState } from '../src/nfl/state.js'; import { kalshiBook } from '../src/lib/books.js';
+import { blendYes, sides, segment, honest, wantsAlert } from '../src/nfl/chance.js'; import { nameKey, sameName, Priors } from '../src/nfl/priors.js'; import { buildState } from '../src/nfl/state.js'; import { takeover, describe, goalLinePlays } from '../src/nfl/goalline.js'; import { kalshiBook } from '../src/lib/books.js';
 const D = JSON.parse(readFileSync(new URL('./replay/data.json', import.meta.url))), B = JSON.parse(readFileSync(new URL('../public/model/nfl_v1.json', import.meta.url))).blend, G = { key: D.key, home: 'LAR', away: 'DAL' };
 const sum = (name, state = 'in') => ({ header: { id: 'e1', competitions: [{ status: { type: { state, name }, period: 2, displayClock: '0:00' }, competitors: D.competitors.map(c => ({ ...c, score: String(c.homeAway === 'home' ? D.hs : D.as) })) }] }, pickcenter: D.pickcenter, drives: { previous: D.drives }, boxscore: { players: D.players } });
 test('ESPN halftime summary: box, score, line, and who receives the second-half kickoff', () => {
@@ -12,8 +12,8 @@ test('ESPN halftime summary: box, score, line, and who receives the second-half 
 test('injury notes set and clear', () => {
   const s = sum('STATUS_IN_PROGRESS'), p = t => ({ id: 'x', type: { text: 'Rush' }, text: t, period: { number: 2 }, clock: { displayValue: '1:00' }, start: {}, end: {} });
   s.drives = { previous: [{ id: 'd', team: { id: '6' }, plays: [p('(Shotgun) D.Prescott sacked. DAL-D.Prescott was injured during the play.'), p('J.Williams up the middle for 2 yards. WSH-10-A.St. Brown was injured during the play.')] }] };
-  assert.deepEqual(parseSummary(s).hurt, { 'DAL|D.Prescott': true, 'WAS|A.St.Brown': true });
-  s.drives.previous[0].plays.push(p('Punt. ** Injury Update: DAL-D.Prescott has returned to the game.')); assert.deepEqual(parseSummary(s).hurt, { 'WAS|A.St.Brown': true });
+  assert.deepEqual(parseSummary(s).hurt, { 'DAL|D.Prescott': true, 'WAS|A.St. Brown': true });
+  s.drives.previous[0].plays.push(p('Punt. ** Injury Update: DAL-D.Prescott has returned to the game.')); assert.deepEqual(parseSummary(s).hurt, { 'WAS|A.St. Brown': true });
 });
 test('after a score the other team is receiving', () => { const r = situation({}, { type: { text: 'Rushing Touchdown' }, scoringPlay: true, start: { team: { id: '1' } }, end: { team: { id: '1' }, yardsToEndzone: 0 } }, [], { 1: 'DAL', 2: 'LAR' }, false); assert.deepEqual(r, { ball: 'LAR', yl: 35, down: 0, togo: 0 }); });
 test('Kalshi markets: line, player and team', () => {
@@ -47,4 +47,18 @@ test('core helpers: teams, ESPN day, and a gap that must hold a full minute at a
   assert.equal(m.held([[0, .2, .5], [12, .09, .5], [72, .15, .51]], 72), .09);         // the opening reading ages out, the dip still counts
   assert.equal(m.held([[0, .1, .5], [60, .12, .58]], 60), null);                         // the price moved
   assert.ok(m.sameStat('RRYD', { rushing_yards: 4, receiving_yards: 45 }, 49)); assert.ok(!m.sameStat('TD', { touchdowns: 1 }, 0));
+});
+test('play-text names match box-score names', () => {
+  for (const [a, b] of [['D.Prescott', 'Dak Prescott'], ['Bi.Robinson', 'Bijan Robinson'], ['C.Rodriguez', 'Chris Rodriguez Jr.'], ['A.St. Brown', 'Amon-Ra St. Brown'], ['Jalen Hurts', 'Jalen Hurts']]) assert.ok(sameName(a, b), `${a} ${b}`);
+  for (const [a, b] of [['Bi.Robinson', 'Brian Robinson Jr.'], ['J.Williams', 'Jameson Willis'], ['D.Prescott', 'Tad Prescott']]) assert.ok(!sameName(a, b), `${a} ${b}`);
+});
+test('goal line: runner stopped, then the quarterback runs in the next two, by halftime', () => {
+  const plays = parseSummary(sum('STATUS_HALFTIME')).goal.filter(p => p.team === 'DAL'), qb = w => w === 'D.Prescott' || w === 'Jalen Hurts', full = w => ({ 'D.Prescott': 'Dak Prescott', 'J.Williams': 'Javonte Williams' })[w];
+  const hit = takeover(plays, qb); assert.deepEqual(hit, { qb: 'D.Prescott', runner: 'J.Williams' });
+  assert.deepEqual(describe(hit, plays, full), { title: 'Dak Prescott ran in two at the goal line after Javonte Williams was stopped', plays: ['Q2 11:19: Javonte Williams, no gain from the 1', 'Q2 10:36: Dak Prescott, touchdown from the 1', 'Q2 0:23: Dak Prescott, touchdown from the 1'] });
+  assert.equal(takeover(plays.slice(1), qb), null, 'no runner stopped first'); assert.equal(takeover(plays.slice(0, 2), qb), null, 'only one'); assert.equal(takeover([...plays.slice(0, 2), { ...plays[0], who: 'M.Davis' }, plays[2]], qb), null, 'a handoff in between');
+  assert.equal(takeover(plays.map(p => (p.c === '0:23' ? { ...p, q: 3 } : p)), qb), null, 'second one after halftime'); assert.equal(takeover([plays[0], plays[1], { ...plays[2], td: false }], qb), null, 'second one stopped');
+  const one = (type, text, down = 1) => goalLinePlays([{ team: { id: '1' }, plays: [{ type: { text: type }, text, period: { number: 1 }, clock: { displayValue: '9:00' }, start: { yardsToEndzone: 1, down, team: { id: '1' } } }] }], { 1: 'PHI' })[0];
+  assert.deepEqual([one('Rushing Touchdown', 'Jalen Hurts 1 Yd Rush J.Elliott').who, one('Rushing Touchdown', 'Jalen Hurts 1 Yd Rush J.Elliott').td], ['Jalen Hurts', true]);
+  assert.equal(one('Passing Touchdown', 'J.Allen pass short left to D.Moore for 1 yard, TOUCHDOWN. TWO-POINT CONVERSION ATTEMPT. J.Allen rushes left guard. ATTEMPT SUCCEEDS.').run, false); assert.equal(one('Penalty', 'D.Swift right guard for 1 yard, TOUCHDOWN NULLIFIED by Penalty. No Play.'), undefined); assert.equal(one('Rush', 'J.Hurts kneels to KC 2 for -1 yards.'), undefined);
 });

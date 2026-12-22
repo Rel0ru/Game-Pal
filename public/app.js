@@ -37,6 +37,7 @@ async function live() {
   const d = await get('/api/live'), keys = Object.keys(d.games), n = d.next[0];
   $('#status').textContent = keys.length ? `${keys.length} ${keys.length === 1 ? 'game' : 'games'} live, checked ${Math.max(0, d.now - d.tickAt)} s ago` : n ? `No game on. Next: ${n.away} at ${n.home}, ${when(n.start)}` : 'No games scheduled';
   let h = await alertsCard().catch(() => '');
+  if (d.notes.length) h += `<h2>What happened</h2>${d.notes.map(n => `<div class="card"><h3>${esc(n.title)}</h3><p class="dim">${esc(n.line)}. ${when(n.ts, { hour: 'numeric', minute: '2-digit' })}</p><ul>${n.plays.map(p => `<li>${esc(p)}</li>`).join('')}</ul></div>`).join('')}`;
   h += `<h2>Flagged prices</h2>${d.flags.length ? d.flags.map(f => { const r = f.hit == null && d.games[f.game]?.rows.find(x => x.t === f.ticker); return flagCard(f, r ? (f.side === 'yes' ? r.ya : 1 - r.yb) : null); }).join('') : empty('Nothing flagged', keys.length ? 'No price is far enough from its real chance right now.' : 'Flags appear here during games.')}`;
   const table = (rows, min) => `<table><thead><tr><th>Line</th><th>Ask</th><th>History</th><th>Chance</th></tr></thead><tbody>${rows.map(r => `<tr class="${min && r.gap >= min ? 'hi' : ''}"><td>${esc(r.l)}, ${r.side}${r.hurt ? ' <span class="dim">(hurt)</span>' : ''}</td><td>${c(r.ask)}</td><td>${r.pk ? pct(r.side === 'yes' ? r.p : 1 - r.p) : '–'}</td><td>${pct(r.ch)}</td></tr>`).join('')}</tbody></table>`;
   for (const k of keys) {
@@ -62,7 +63,8 @@ async function record() {
 const HOW = ['During games it reads the box score, score and clock every 12 seconds and compares every player prop on Kalshi with what happened to players in the same spot since 2013.',
   'Where history and the price disagree, the price is usually closer. So the chance shown combines the two, and counts only half of the gap that’s left, which is the share that held up in testing.',
   'A price is listed when that gap has held for a full minute at a price you can buy. You get an alert when it is large, or moderate at halftime, when there’s time to act.',
-  'Quarterback rushing leans on history more than any other stat. It’s the one place history beat the price.',
+  'Quarterback rushing leans on history more than any other stat.',
+  'If a runner is stopped inside the 5 and the quarterback then runs in the next two carries there, all by halftime, you get a notice listing the plays. It carries no odds.',
   'Winner, spread and total prices are shown but never flagged. History added nothing to those prices in testing.',
   'Nothing is flagged while ESPN and Kalshi disagree on the score, clock or player’s stats, or while a player is hurt.'];
 async function how() {

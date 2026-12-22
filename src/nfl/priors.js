@@ -1,5 +1,14 @@
 // Player expectations built nightly by research/priors.py: {players: {"DAL|dakprescott": [pos, ...values]}, cols, base}.
-export const nameKey = s => String(s).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/-/g, ' ').replace(/[^a-z ]/g, '').trim().replace(/\s+(jr|sr|ii|iii|iv|v)$/, '').replace(/ /g, '');
+const SUFFIX = new Set(['jr', 'sr', 'ii', 'iii', 'iv', 'v']);
+export function nameKey(s) {
+  const w = String(s).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/-/g, ' ').replace(/[^a-z ]/g, '').split(' ').filter(Boolean);
+  if (w.length > 1 && SUFFIX.has(w[w.length - 1])) w.pop(); return w.join('');
+}
+// Play text says "D.Prescott", "Bi.Robinson" or "C.Rodriguez" (for a Jr.); sometimes the full name. full: box-score name.
+export function sameName(short, full) {
+  const m = /^([A-Z][A-Za-z]*)\.\s?(.+)$/.exec(short), [first, ...rest] = String(full).split(' ');
+  return m ? first.toLowerCase().startsWith(m[1].toLowerCase()) && nameKey('x ' + m[2]) === nameKey('x ' + rest.join(' ')) : nameKey(short) === nameKey(full);
+}
 export class Priors {
   constructor(j) { this.built = j.built; this.cols = j.cols; this.players = j.players; this.base = j.base; }
   // Unknown players (a debut) get the average for a receiver-type bench player; pos 4 = other

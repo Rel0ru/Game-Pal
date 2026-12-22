@@ -46,13 +46,16 @@ What testing ruled out:
   time, against a 41¢ ask (1,638 bets). The price already knew.
 - **Game winner, spread and total prices.** History added nothing to them. They are shown, never flagged.
 - **A lower bar for quarterback rushing.** Better than the price in development, worse on the unseen games.
+- **Mid-game switches.** New lead backs, goal-line backs, short yardage and targets showed no gap in the first 176 games.
+  Pass-heavy teams, run-heavy teams and quarterback runs did, but failed all six planned tests on 206 unseen games
+  (`research/switch_plan.json`). One lead is unproven: a pass-heavy start in the 1st quarter, where passing overs hit 66%
+  at 47¢ in 16 unseen games.
 
-The two bets that prompted this, Dak Prescott at the Rams on 2026-12-20 (both hit):
-
-- **3+ touchdowns at 7–8¢** after two rushing touchdowns by halftime was fairly priced. Since 2013, 32 quarterbacks had
-  exactly two rushing touchdowns at the half; 2 got a third.
-- **20+ rushing yards at 39–47¢** with 16 at the half was a little cheap: about 50% at halftime. That is under the bar
-  for a flag, so it shows among the widest gaps.
+The night that prompted this, Cowboys at Rams on 2026-12-20: Dallas ran four plays inside the 5. Javonte Williams was
+stopped at the 1, then Dak Prescott scored from the 1, the 1 and the 4. Only one earlier game since 2013 matches (runner
+stopped inside the 5, then the quarterback runs in the next two there, all by halftime): the Eagles in the 2022 season's
+Super Bowl. Both quarterbacks ran in another after halftime. Two games are too few for a rate or a verdict, so Game-Pal
+reports this one as it happens and lists the plays, with no odds (`src/nfl/goalline.js`).
 
 ## Architecture
 

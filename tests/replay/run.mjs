@@ -1,7 +1,7 @@
 // End-to-end rehearsal: runs the real Worker locally against a mock Kalshi + ESPN that replays one game's kickoff prices
 // and halftime with the actual quotes, player data as of that kickoff, and a clock ten times faster than live. Checks that
-// an alert fires and settles, that Prescott 20+ rushing yards tops the board, and that his 3+ touchdowns line, which history
-// says was fairly priced, is left alone. About a minute.
+// an alert fires and settles, that Prescott 20+ rushing yards tops the board, that his 3+ touchdowns line is not
+// flagged on odds, and that the goal-line sequence is reported with its three plays. About a minute.
 // Usage: node tests/replay/run.mjs
 import http from 'node:http'; import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'; import { spawn, execFileSync } from 'node:child_process'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
 const D = JSON.parse(readFileSync(new URL('./data.json', import.meta.url))), T0 = Date.now() + 12_000, PRE = 20, END = 50, PORT = 8791, APP = 8792, sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -27,16 +27,16 @@ const api = async (p, o) => (await fetch(`http://127.0.0.1:${APP}${p}`, o)).json
 const stop = code => { try { process.kill(-wr.pid); } catch { /* gone */ } srv.close(); rmSync(dir, { recursive: true, force: true }); process.exit(code); };
 try {
   for (let i = 0; ; i++) { try { await api('/api/status'); break; } catch { if (i > 60) throw new Error('wrangler did not start\n' + log.slice(-2000)); await sleep(500); } }
-  await fetch(`http://127.0.0.1:${APP}/cdn-cgi/handler/scheduled`); let board = null;
+  await fetch(`http://127.0.0.1:${APP}/cdn-cgi/handler/scheduled`); let board = null, note = [];
   for (;;) {
     await sleep(4000); const s = await api('/api/status'), l = await api('/api/live'); process.stdout.write(`${Math.round(el())}s ${phase()} ticks=${s.st.ticks} ${s.st.tickMs}ms flags=${l.flags.length} alerts=${s.st.alerts || 0} errors=${s.st.errors.length}\n`);
-    const rows = l.games[D.key]?.rows; if (rows?.length) board = rows;
+    note = l.notes; const rows = l.games[D.key]?.rows; if (rows?.length) board = rows;
     const rec = await api('/api/record');
     if ((phase() === 'post' && rec.all.n && rec.all.done === rec.all.n) || el() > END + 45) {
       console.log(JSON.stringify(s.st.errors.slice(0, 5))); for (const f of rec.flags) console.log(`${f.label} | ${f.side} ${f.ask} chance ${f.chance.toFixed(3)} history ${f.model.toFixed(3)} | minute later ${f.ask60} | ${f.alert_ts ? 'ALERTED' : ''} | ${f.hit ? 'hit' : 'miss'} | ${f.state.why} ${f.state.line}`);
       console.log('alerts', JSON.stringify(rec.alerts), 'checks', JSON.stringify(rec.checks.map(c => [c.b, c.n]))); console.log(JSON.stringify(s.st.lastAlert));
       const at = t => board.findIndex(r => r.t.endsWith(t)), dak = board[at('RSHYDS-26DEC20DALLAR-DALDPRESCOTT4-20')], td = board[at('NFLTD-26DEC20DALLAR-DALDPRESCOTT4-3')]; for (const r of board.slice(0, 5)) console.log(`board: ${r.l} ${r.side} ask ${r.ask} history ${r.p} chance ${r.ch}`); console.log(`3+ touchdowns: ask ${td.ask} history ${td.p} chance ${td.ch}`);
-      const checks = { 'an alert fired and settled': rec.alerts.n > 0 && rec.all.done === rec.all.n, 'Prescott 20+ rushing yards is among the five widest gaps': board.indexOf(dak) < 5 && dak.side === 'yes', 'Prescott 3+ touchdowns, fairly priced, is not flagged': !rec.flags.some(f => f.ticker.endsWith('DALDPRESCOTT4-3')), 'no errors': !s.st.errors.length };
+      const checks = { 'an alert fired and settled': rec.alerts.n > 0 && rec.all.done === rec.all.n, 'Prescott 20+ rushing yards is among the five widest gaps': board.indexOf(dak) < 5 && dak.side === 'yes', 'Prescott 3+ touchdowns is not flagged on odds': !rec.flags.some(f => f.ticker.endsWith('DALDPRESCOTT4-3')), 'the goal-line sequence is reported once, with its plays': note.length === 1 && note[0].plays.length === 3 && note[0].title.startsWith('Dak Prescott ran in two'), 'no errors': !s.st.errors.length }; console.log(JSON.stringify(note));
       for (const [k, v] of Object.entries(checks)) console.log(v ? 'ok  ' : 'FAIL', k); const pass = Object.values(checks).every(Boolean); console.log(pass ? 'PASS' : 'FAIL'); stop(pass ? 0 : 1);
     }
   }
