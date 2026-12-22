@@ -45,7 +45,7 @@ export class Core extends DurableObject {
   err(where, e) { this.st.errors.unshift({ at: new Date().toISOString(), where, msg: String(e?.message || e).slice(0, 300) }); this.st.errors.length = Math.min(this.st.errors.length, 25); console.error(where, e); }
   getMeta(k, d = null) { const r = this.sql.exec('SELECT v FROM meta WHERE k = ?', k).toArray()[0]; return r ? JSON.parse(r.v) : d; }
   setMeta(k, v) { this.sql.exec('INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v', k, JSON.stringify(v)); }
-  async save() { this.savedAt = Date.now(); const { tickAt, tickMs, ticks, scheduleAt, settleAt, feed } = this.st; await saveBlob(this.sql, 'games', { games: this.games, view: this.view, cand: [...this.cand], st: { tickAt, tickMs, ticks, scheduleAt, settleAt, feed } }); }
+  async save() { this.savedAt = Date.now(); const { boot, errors, ...st } = this.st; await saveBlob(this.sql, 'games', { games: this.games, view: this.view, cand: [...this.cand], st }); }
 
   // Cron calls this every minute; it only makes sure the alarm loop is armed.
   async kick() { if (!this.running && !(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + 500); return true; }
@@ -74,6 +74,7 @@ export class Core extends DurableObject {
       let j = null; try { const o = await this.env.LAKE.get('nfl/priors.json'); if (o) j = await o.json(); } catch (e) { this.err('priors', e); }
       this.priors = new Priors(j || await get('/model/priors.json')); this.priorsAt = nowS();
     }
+    this.st.model = this.model.version; this.st.priors = this.priors.built;
   }
 
   async housekeeping() {
@@ -255,7 +256,7 @@ export class Core extends DurableObject {
   async fetch(req) {
     const url = new URL(req.url), p = url.pathname;
     try {
-      if (p === '/api/status') return json({ build: this.env.BUILD || null, buildN: +this.env.BUILD_N || null, now: nowS(), st: this.st, playing: this.playing().map(g => g.key), next: Object.values(this.games).filter(g => g.phase === 'pre').sort((a, b) => a.start - b.start).slice(0, 4).map(g => ({ key: g.key, title: g.title, start: g.start, espn: !!g.espn, pregameAt: g.pre?.at || null, markets: g.mk.length })), kalshi: this.k.stats, model: this.model?.version || null, priorsBuilt: this.priors?.built || null, subs: this.sql.exec('SELECT count(*) AS n FROM subs').toArray()[0].n, archive: this.getMeta('archive') });
+      if (p === '/api/status') return json({ build: this.env.BUILD || null, buildN: +this.env.BUILD_N || null, now: nowS(), st: this.st, playing: this.playing().map(g => g.key), next: Object.values(this.games).filter(g => g.phase === 'pre').sort((a, b) => a.start - b.start).slice(0, 4).map(g => ({ key: g.key, title: g.title, start: g.start, espn: !!g.espn, pregameAt: g.pre?.at || null, markets: g.mk.length })), kalshi: this.k.stats, model: this.st.model || null, priorsBuilt: this.st.priors || null, subs: this.sql.exec('SELECT count(*) AS n FROM subs').toArray()[0].n, archive: this.getMeta('archive') });
       if (p === '/api/live') {
         const next = Object.values(this.games).filter(g => g.phase === 'pre').sort((a, b) => a.start - b.start).slice(0, 5).map(g => ({ key: g.key, home: g.home, away: g.away, start: g.start }));
         const flags = this.sql.exec('SELECT id, ts, game, ticker, side, label, kind, player, ask, chance, model, hit, state, alert_ts FROM flags WHERE ts > ? ORDER BY id DESC LIMIT 60', nowS() - 14 * 3600).toArray().map(f => ({ ...f, state: JSON.parse(f.state) }));
@@ -269,6 +270,7 @@ export class Core extends DurableObject {
         this.sql.exec('INSERT INTO subs (endpoint, sub, ts) VALUES (?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET sub = excluded.sub, fails = 0', s.endpoint, JSON.stringify({ endpoint: s.endpoint, keys: s.keys }), nowS());
         const sent = await this.push({ title: 'Alerts are on', body: 'Game-Pal will notify you here when a live NFL price looks wrong.', url: SITE, tag: 'hello' }, s.endpoint); return json({ ok: sent === 1 }, sent === 1 ? 200 : 502);
       }
+      if (p === '/api/push/unsubscribe' && req.method === 'POST') { const { endpoint } = await req.json(); return json({ removed: this.sql.exec('DELETE FROM subs WHERE endpoint = ? RETURNING 1', String(endpoint)).toArray().length }); }
       return json({ error: 'not found' }, 404);
     } catch (e) { this.err('fetch ' + p, e); return json({ error: 'internal error' }, 500); }
   }
