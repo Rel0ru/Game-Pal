@@ -1,6 +1,7 @@
 // ESPN's public game summary: the primary source for the box score, clock, ball position and injury notes.
 // parseSummary() turns one summary into the neutral game shape used by src/nfl/state.js.
 export const cfg = { base: 'https://site.api.espn.com' };   // replaced by ESPN_BASE in the replay (tests/replay)
+import { goalLinePlays } from '../nfl/goalline.js';
 const BASE = () => `${cfg.base}/apis/site/v2/sports/football/nfl`;
 export const TEAM = { WSH: 'WAS', JAX: 'JAC', LA: 'LAR' };   // ESPN / nflverse code -> Kalshi code
 export const code = t => TEAM[t] || t;
@@ -33,7 +34,7 @@ export function parseSummary(d) {
   const plays = drives.flatMap(x => x.plays || []), last = plays[plays.length - 1] || null;
   const state = st?.type?.state || 'pre', half = st?.type?.name === 'STATUS_HALFTIME';
   const period = st?.period || last?.period?.number || (state === 'pre' ? 1 : 0), clock = clockS(st?.displayClock) ?? clockS(last?.clock?.displayValue) ?? 900;
-  const g = { source: 'espn', state, half, period, clock: half ? 0 : clock, home, away, hs: n(H.score), as: n(A.score), players: {}, hurt: {}, lastText: last?.text || '', lastAt: last?.wallclock ? Math.floor(Date.parse(last.wallclock) / 1000) : null, plays: plays.length, ...situation(g0(home, away), last, drives, byId, half) };
+  const g = { source: 'espn', state, half, period, clock: half ? 0 : clock, home, away, hs: n(H.score), as: n(A.score), players: {}, hurt: {}, lastText: last?.text || '', lastAt: last?.wallclock ? Math.floor(Date.parse(last.wallclock) / 1000) : null, plays: plays.length, goal: goalLinePlays(drives, byId), ...situation(g0(home, away), last, drives, byId, half) };
   for (const t of d.boxscore?.players || []) {
     const tm = code(t.team.abbreviation);
     for (const s of t.statistics || []) {
@@ -50,7 +51,7 @@ export function parseSummary(d) {
   }
   for (const p of Object.values(g.players)) p.td = p.rutd + p.retd + p.xtd;
   // injury notes in play text, keyed "DAL|D.Prescott"; a return note clears it
-  for (const p of plays) for (const m of String(p.text || '').matchAll(INJ)) { const k = `${code(m[1])}|${m[2].replace(/ /g, '')}`; if (m[3] === 'was injured') g.hurt[k] = true; else delete g.hurt[k]; }
+  for (const p of plays) for (const m of String(p.text || '').matchAll(INJ)) { const k = `${code(m[1])}|${m[2]}`; if (m[3] === 'was injured') g.hurt[k] = true; else delete g.hurt[k]; }
   const pc = (d.pickcenter || [])[0]; if (pc) { g.spread = pc.spread != null ? -n(pc.spread) : null; g.ou = pc.overUnder ?? null; }   // spread > 0: home favored, as in nflverse
   return g;
 }

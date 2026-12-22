@@ -27,6 +27,8 @@ evidence and the architecture; this file has what a session needs to work on it.
   unless both agree on score, quarter, clock and the player's own stat. Kalshi's provider varies by game (Sportradar or
   Stats Perform); the latter has no timeouts, possession or yard line.
 - ESPN merges extra points into the touchdown play, so the state after a score is already the next kickoff.
+- `src/nfl/goalline.js` reports one sequence as plain plays: runner stopped inside the 5, then the quarterback runs in the
+  next two there, by halftime. The owner wants what happened and the plays, no percentages: two cases since 2013.
 - `flags` rows are written once, at the ask on a fresh order book. Only the alert, follow-up price and settlement columns
   change later. Never re-score old flags with a new model: `ver` says which model made them.
 

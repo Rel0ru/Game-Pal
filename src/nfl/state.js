@@ -14,8 +14,7 @@ export function buildState(g, pre, priors, trk) {
     const s = sum[p.team], n = TOUCH(p); if (!s || n < 1) continue;
     const pk = `${p.team}|${nameKey(p.name)}`, last = trk[pk];
     if (!last || last[0] !== n) trk[pk] = [n, s.plays];
-    const short = `${p.team}|${p.name[0]}.${p.name.split(' ').slice(1).join('')}`;
-    rows.set(pk, { ...side(p.team), tplays: s.plays, since: Math.max(0, s.plays - trk[pk][1]), hurt: 0, ...pick(p), tcar: s.car, ttgt: s.tgt, tpatt: s.patt, ...priors.get(pk), name: p.name, team: p.team, short });
+    rows.set(pk, { ...side(p.team), tplays: s.plays, since: Math.max(0, s.plays - trk[pk][1]), hurt: 0, ...pick(p), tcar: s.car, ttgt: s.tgt, tpatt: s.patt, ...priors.get(pk), name: p.name, team: p.team });
   }
   return { t, rows, side, sum };
 }
