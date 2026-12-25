@@ -7,6 +7,9 @@ export const KINDS = { ...PROPS, ...GAMES };
 export const isGameKind = k => k === 'MARGIN' || k === 'TOTAL' || k === 'TTOT';
 export const NOUN = { TD: 'touchdowns', RUYD: 'rushing yards', REYD: 'receiving yards', REC: 'receptions', RRYD: 'rushing + receiving yards', PAYD: 'passing yards', PATD: 'passing touchdowns', PATT: 'pass attempts', PCMP: 'completions', CAR: 'carries' };
 
+// The noun for a count: 1 carry, 2 carries
+export const noun = (kind, n) => (n === 1 ? NOUN[kind].replace(/ies$/, 'y').replace(/s$/, '') : NOUN[kind]);
+
 // "KXNFLTD-26DEC20DALLAR" -> {key, date, away, home}. Team codes are two or three letters, so the split is resolved
 // against the game's known teams by the caller.
 export const gameKey = ticker => ticker.split('-')[1] || '';

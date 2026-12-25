@@ -27,8 +27,11 @@ evidence and the architecture; this file has what a session needs to work on it.
   unless both agree on score, quarter, clock and the player's own stat. Kalshi's provider varies by game (Sportradar or
   Stats Perform); the latter has no timeouts, possession or yard line.
 - ESPN merges extra points into the touchdown play, so the state after a score is already the next kickoff.
-- Three alert kinds, each labelled in its title: `Price:` (`flags`), `Trial:` (`trials`, `src/nfl/tilt.js`), `Goal line:`
-  (`notices`, `src/nfl/goalline.js`). Goal-line notices list plays and carry no odds.
+- Three alert kinds: price alerts (`flags`), worded like the cards by `alertNote`, with no label; `Trial:` (`trials`,
+  `src/nfl/tilt.js`), same wording; `Goal line:` (`notices`, `src/nfl/goalline.js`), which lists plays and carries no odds.
+- The Live page shows cards from `g.up` (`src/nfl/cards.js`), not `flags` rows: a card's numbers are recomputed every tick,
+  and its price again when `/api/live` is read. The app shows prices as "pays 3.18x" or as a %, with no ¢.
+- `/api/board` lists every live comparison, flagged or not.
 - `src/tests-once.js` sends one test alert of each kind when `BATCH` changes. Keep it off any public route.
 - `flags` rows are written once, at the ask on a fresh order book. Only the alert, follow-up price and settlement columns
   change later. Never re-score old flags with a new model: `ver` says which model made them.
