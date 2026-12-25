@@ -6,10 +6,11 @@ import { Kalshi } from './venues/kalshi.js';
 import { cfg as espnCfg, scoreboard, summary, parseSummary, games as espnGames } from './venues/espn.js';
 import { Model } from './nfl/model.js';
 import { Priors, nameKey, sameName } from './nfl/priors.js';
-import { KINDS, isGameKind, parseMarket, quote, label } from './nfl/markets.js';
+import { KINDS, PROPS, isGameKind, parseMarket, quote, label } from './nfl/markets.js';
 import { buildState, kickoffRow } from './nfl/state.js';
 import { blendYes, sides, segment, honest, wantsAlert, RULE } from './nfl/chance.js';
-import { agree, situationLine, whyLine, history, trialNote } from './nfl/words.js';
+import { CARD, price, pick, pays, stat, buyable, alertNote } from './nfl/cards.js';
+import { agree, situationLine, whyLine, trialNote } from './nfl/words.js';
 import { sequences, describe } from './nfl/goalline.js';
 import { ExpectedPass, passHeavy, lowLine } from './nfl/tilt.js';
 import { testAlerts } from './tests-once.js';
@@ -45,7 +46,8 @@ export class Core extends DurableObject {
     if (env.ESPN_BASE) espnCfg.base = env.ESPN_BASE; this.sql = ctx.storage.sql; this.k = new Kalshi(env, { rate: 14, burst: 30 });
     for (const s of SCHEMA) this.sql.exec(s); blobTable(this.sql); this.sql.exec('DROP TABLE IF EXISTS notes');      // the first goal-line table; it never held a row
     this.st = { boot: Date.now(), tickAt: 0, tickMs: 0, ticks: 0, scheduleAt: 0, settleAt: 0, errors: [] };
-    this.games = {}; this.view = {}; this.cand = new Map(); this.model = null; this.priors = null; this.savedAt = 0; this.running = null;
+    this.games = {}; this.view = {}; this.cand = new Map(); this.model = null; this.priors = null; this.savedAt = 0; this.running = null; this.fee = {}; this.feeAt = 0; this.quoting = null;
+    if (!this.sql.exec("SELECT 1 FROM pragma_table_info('trials') WHERE name = 'chance'").toArray().length) this.sql.exec('ALTER TABLE trials ADD COLUMN chance REAL');
     ctx.blockConcurrencyWhile(async () => {
       try { const b = await loadBlob(this.sql, 'games'); if (b) { this.games = b.v.games; this.view = b.v.view || {}; this.cand = new Map(b.v.cand || []); Object.assign(this.st, b.v.st, { boot: this.st.boot, errors: [] }); } } catch (e) { this.err('restore', e); }
     });
@@ -89,6 +91,7 @@ export class Core extends DurableObject {
   async housekeeping() {
     const t = nowS(), near = Object.values(this.games).some(g => g.phase !== 'post' && g.start - t < PRE_S);
     try { await this.load(); } catch (e) { this.err('load', e); }
+    if (t - this.feeAt > 3600) { this.feeAt = t; try { await this.fees(); } catch (e) { this.err('fees', e); } }
     const due = Object.values(this.games).some(g => g.phase === 'pre' && g.start <= t && t - g.start < 4 * 3600);
     if (t - this.st.scheduleAt > (due ? 20 : near ? 120 : 1800)) { try { await this.schedule(); this.st.scheduleAt = t; } catch (e) { this.err('schedule', e); } }
     for (const g of Object.values(this.games)) if (g.phase === 'pre' && g.start - t < PRE_S && t - (g.pre?.at || 0) > (g.start - t < 1200 ? 120 : 600)) { try { await this.pregame(g); } catch (e) { this.err(`pregame ${g.key}`, e); } }
@@ -117,7 +120,10 @@ export class Core extends DurableObject {
     }
     for (const [k, g] of Object.entries(this.games)) if (t - g.start > 30 * 3600) { delete this.games[k]; delete this.view[k]; }
   }
-  finish(g) { g.phase = 'post'; g.endedAt = nowS(); g.mk = []; g.trk = {}; }
+  finish(g) { g.phase = 'post'; g.endedAt = nowS(); g.mk = []; g.trk = {}; g.up = {}; }
+  // Kalshi's fee multiplier for each prop series: 1 for all of them in 2026, but other sports have been cut to 0.5
+  async fees() { await Promise.all(Object.keys(PROPS).map(async s => { const x = (await this.k.get(`/series/${s}`)).series?.fee_multiplier; if (x >= 0) this.fee[s] = x; })); }
+  mult(ticker) { return this.fee[ticker.split('-')[0]] ?? 1; }
 
   async markets(g) {
     const raw = (await Promise.all(Object.keys(KINDS).map(s => this.k.get('/markets', { event_ticker: `${s}-${g.key}`, limit: 1000 }).catch(e => { this.err(`markets ${s}-${g.key}`, e); return {}; })))).flatMap(d => d.markets || []);
@@ -157,25 +163,30 @@ export class Core extends DurableObject {
     const pre = g.pre || { spread: b.spread || 0, ou: b.ou || 45, mids: {} }, S = buildState(b, pre, this.priors, g.trk), ok = agree(b, feed), stats = feed?.player_stats || {};
     if (ok.ok) { await this.goalLine(g, b, t); await this.passHeavy(g, b, S, pre, t); }
     const want = g.mk.filter(m => S.t > 0 && (isGameKind(m.kind) || (S.rows.has(m.pk) && this.model.current(m.kind, S.rows.get(m.pk)) < m.line)));
-    const qs = await this.quotes(want.map(m => m.t)), rows = [], out = [], hurtNames = Object.keys(b.hurt).map(k => k.split('|'));
+    const qs = await this.quotes(want.map(m => m.t)), up = g.up ||= {}, rows = [], out = [], hurtNames = Object.keys(b.hurt).map(k => k.split('|'));
     for (const m of want) {
-      const q = qs[m.t]; if (!q || !['active', 'open'].includes(q.status) || !(q.ya > 0) || q.ya >= 1 || q.ya - q.yb > RULE.maxSpread) continue;   // no real two-sided price
+      const q = qs[m.t], shown = ['yes', 'no'].map(s => up[`${m.t}|${s}`]).filter(Boolean); if (q) for (const u of shown) Object.assign(u, { q, qAt: Date.now() }); if (!buyable(q)) continue;
       const mid = (q.ya + q.yb) / 2, row = isGameKind(m.kind) ? S.side(m.team || b.home) : S.rows.get(m.pk);
       const hurt = !isGameKind(m.kind) && hurtNames.some(([tm, w]) => tm === row.team && sameName(w, row.name)); if (!isGameKind(m.kind)) row.hurt = hurt ? 1 : 0;
-      const cur = isGameKind(m.kind) ? (m.kind === 'MARGIN' ? row.margin : m.kind === 'TOTAL' ? row.tot : row.pts) : this.model.current(m.kind, row), need = m.line - cur;
-      if (m.kind !== 'MARGIN' && need <= 0) continue;
-      const pRaw = this.model.predict(m.kind, row, need), r = g.anchors[`${m.pk}~${m.kind}`], p = r ? this.model.predict(m.kind, row, need, r) : pRaw;
-      const B = this.model.blend, coef = B.coef[segment(m.kind, row.pos)], yes = blendYes(coef, p, pRaw, mid) ?? mid;
+      const E = this.estimate(g, m, row, mid); if (!E) continue; const { cur, need, p, pRaw, coef, yes } = E, B = this.model.blend;
       const best = sides(yes, q, B.keep).sort((x, y) => y.gap - x.gap)[0]; if (!best) continue;
       rows.push({ t: m.t, l: label(m), k: m.kind, pk: m.pk || null, cur, line: m.line, yb: q.yb, ya: q.ya, p: +pRaw.toFixed(4), yes: +yes.toFixed(4), side: best.side, ask: best.ask, ch: +best.chance.toFixed(4), gap: +(best.chance - best.ask).toFixed(4), hurt });
-      const key = `${m.t}|${best.side}`, thr = B.listGap, pass = ok.ok && !hurt && coef && best.gap >= thr && best.ask >= RULE.minAsk && best.ask <= RULE.maxAsk
-        && (isGameKind(m.kind) || !m.u || !stats[m.u] || sameStat(m.kind, stats[m.u], cur));
+      const sure = ok.ok && !hurt && (isGameKind(m.kind) || !m.u || !stats[m.u] || sameStat(m.kind, stats[m.u], cur));      // both feeds tell the same story
+      for (const u of shown) { Object.assign(u, { cur, p, pRaw }); if (hurt || !price(u, q, t, B.keep, this.holdS)) { delete up[`${u.t}|${u.side}`]; continue; } if (sure) u.okAt = t; u.h = [...u.h.filter(x => t - x[0] <= this.holdS), [t, mid]]; }
+      const key = `${m.t}|${best.side}`, pass = sure && coef && best.gap >= B.listGap && best.ask >= RULE.minAsk && best.ask <= RULE.maxAsk;
       if (!pass) { this.cand.delete(key); continue; }
       const h = this.cand.get(key) || []; h.push([t, +best.gap.toFixed(4), +mid.toFixed(4)]); this.cand.set(key, h);
-      const heldGap = held(h, t, this.holdS); if (heldGap != null) out.push({ g, b, m, row, cur, need, S, side: best.side, blend: best.blend, p: best.side === 'yes' ? pRaw : 1 - pRaw, key, heldGap });
+      const heldGap = held(h, t, this.holdS); if (heldGap != null) out.push({ g, b, m, row, cur, need, S, side: best.side, blend: best.blend, p: best.side === 'yes' ? pRaw : 1 - pRaw, key, heldGap, card: { t: m.t, side: best.side, name: m.name, stat: stat(m), pk: m.pk, kind: m.kind, line: m.line, cur, p, pRaw, coef, url: kalshiUrl(m, best.side), q, qAt: Date.now(), okAt: t, h: h.map(x => [x[0], x[2]]) } });
     }
+    const on = new Set(want.map(m => m.t)); for (const [k, u] of Object.entries(up)) if (!on.has(u.t) || t - u.okAt > this.holdS) delete up[k];      // line cleared, or the feeds haven't agreed for a minute
     this.view[g.key] = { at: t, state: b.state, home: g.home, away: g.away, hs: b.hs, as: b.as, line: situationLine(b), paused: ok.ok ? null : ok.why, rows: rows.sort((x, y) => y.gap - x.gap).slice(0, 400) };
     this.checkpoint(g, b, rows, t); return out;
+  }
+  // One market's numbers: history (p anchored to the pregame prices, pRaw plain) and its blend with the price. null: line already cleared
+  estimate(g, m, row, mid) {
+    const cur = isGameKind(m.kind) ? (m.kind === 'MARGIN' ? row.margin : m.kind === 'TOTAL' ? row.tot : row.pts) : this.model.current(m.kind, row), need = m.line - cur; if (m.kind !== 'MARGIN' && need <= 0) return null;
+    const pRaw = this.model.predict(m.kind, row, need), r = g.anchors[`${m.pk}~${m.kind}`], p = r ? this.model.predict(m.kind, row, need, r) : pRaw, coef = this.model.blend.coef[segment(m.kind, row.pos)];
+    return { cur, need, p, pRaw, coef, yes: blendYes(coef, p, pRaw, mid) ?? mid };
   }
   // Goal-line sequences (src/nfl/goalline.js): one notice each, and one update if he runs in the next one too
   async goalLine(g, b, t) {
@@ -200,8 +211,9 @@ export class Core extends DurableObject {
       const throwers = Object.values(b.players).filter(p => p.team === tm && p.patt > 0).sort((x, y) => y.patt - x.patt), qb = throwers.find(p => hit.qb && sameName(hit.qb, p.name)) || throwers[0]; if (!qb || Object.keys(b.hurt).some(k => k.startsWith(tm + '|') && sameName(k.split('|')[1], qb.name))) continue;
       const ms = g.mk.filter(m => m.kind === 'PAYD' && m.pk === `${tm}|${nameKey(qb.name)}` && m.line > qb.payd), q = await this.quotes(ms.map(m => m.t));
       const lines = ms.map(m => ({ t: m.t, line: m.line, ask: q[m.t]?.ya, spread: q[m.t] ? q[m.t].ya - q[m.t].yb : 1, m })).filter(l => l.ask > 0.05 && l.ask <= 0.97 && l.spread <= RULE.maxSpread).sort((x, y) => x.line - y.line), low = lowLine(lines);
-      const line = situationLine(b), id = this.sql.exec('INSERT INTO trials (ts, game, team, player, passes, plays, expected, yards, ticker, line, ask, lines, state, sent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0) RETURNING id', t, g.key, tm, qb.name, hit.passes, hit.n, hit.expected, qb.payd, low?.t || null, low?.line || null, low?.ask || null, JSON.stringify(lines.map(l => ({ t: l.t, line: l.line, ask: l.ask }))), line).toArray()[0].id;
-      const note = trialNote({ team: tm, qb: qb.name, yards: qb.payd, ...hit, low, line }); if (lines.length) this.sql.exec('UPDATE trials SET sent = ? WHERE id = ?', await this.push({ ...note, url: low ? kalshiUrl(low.m, 'yes') : SITE, tag: `tr|${g.key}|${tm}` }), id);
+      if (low) { const x = q[low.t], E = this.estimate(g, low.m, S.rows.get(low.m.pk), (x.ya + x.yb) / 2); low.chance = honest(E.yes, low.ask, this.model.blend.keep); low.mult = this.mult(low.t); }
+      const id = this.sql.exec('INSERT INTO trials (ts, game, team, player, passes, plays, expected, yards, ticker, line, ask, chance, lines, state, sent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0) RETURNING id', t, g.key, tm, qb.name, hit.passes, hit.n, hit.expected, qb.payd, low?.t || null, low?.line || null, low?.ask || null, low?.chance ?? null, JSON.stringify(lines.map(l => ({ t: l.t, line: l.line, ask: l.ask }))), situationLine(b)).toArray()[0].id;
+      const note = trialNote({ team: tm, low }); if (lines.length) this.sql.exec('UPDATE trials SET sent = ? WHERE id = ?', await this.push({ ...note, url: low ? kalshiUrl(low.m, 'yes') : SITE, tag: `tr|${g.key}|${tm}` }), id);
     }
   }
   async quotes(tickers) {
@@ -209,30 +221,39 @@ export class Core extends DurableObject {
     await Promise.all(jobs); return out;
   }
 
-  // Log each new flag at the ask on a fresh order book, and alert on the ones big enough: one per player and stat.
+  // Check each candidate on a fresh order book, put its card up, log it if it's a new flag, and alert on the ones big enough:
+  // one per player and stat, naming the line most likely to hit.
   async fire(c, t) {
     const B = this.model.blend, rowOf = x => this.sql.exec('SELECT id, alert_ts FROM flags WHERE ticker = ? AND side = ?', x.m.t, x.side).toArray()[0];
-    c = c.map(x => ({ ...x, old: rowOf(x) })).filter(x => !x.old || (!x.old.alert_ts && wantsAlert(x.heldGap, x.b.half, B))); if (!c.length) return;
+    c = c.map(x => ({ ...x, old: rowOf(x) })).filter(x => !x.old || !x.g.up[x.key] || (!x.old.alert_ts && wantsAlert(x.heldGap, x.b.half, B))); if (!c.length) return;
     const books = {}; for (let i = 0; i < c.length; i += 100) { const d = await this.k.get(`/markets/orderbooks?${c.slice(i, i + 100).map(x => 'tickers=' + x.m.t).join('&')}`); for (const o of d.orderbooks || []) books[o.ticker] = kalshiBook(o); }
     const groups = new Map();
     for (const x of c) {
       const bk = books[x.m.t], top = bk && (x.side === 'yes' ? bk.yesAsks : bk.noAsks)[0], ask = top?.[0], gap = ask ? x.blend - ask : -1;
       if (gap < B.listGap) { this.cand.delete(x.key); continue; }
+      x.g.up[x.key] ||= x.card;
       const chance = honest(x.blend, ask, B.keep), state = { t: x.S.t, line: situationLine(x.b), why: whyLine(x), need: x.need, size: Math.floor(top[1]) };
       const id = x.old?.id ?? this.sql.exec(`INSERT INTO flags (ts, game, ticker, side, kind, label, player, line, cur, ask, size, chance, blend, model, state, ver) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         t, x.g.key, x.m.t, x.side, x.m.kind, label(x.m), x.m.pk || null, x.m.line, x.cur, ask, top[1], chance, x.blend, x.p, JSON.stringify(state), this.model.version).toArray()[0].id;
-      if (!wantsAlert(Math.min(gap, x.heldGap), x.b.half, B)) continue;
-      const k = `${x.g.key}|${x.m.pk || ''}|${x.m.kind}|${x.side}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push({ id, ask, chance, gap, x, state });
+      if (x.old?.alert_ts || !wantsAlert(Math.min(gap, x.heldGap), x.b.half, B)) continue;
+      const k = `${x.g.key}|${x.m.pk || ''}|${x.m.kind}|${x.side}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push({ id, ask, chance, x });
     }
     for (const [k, list] of groups) {
       if (t - this.getMeta(`al|${k}`, 0) < 1200) continue;    // same player and stat: at most one alert per 20 minutes
-      list.sort((a, b) => b.gap - a.gap); const f = list[0];
-      const more = list.slice(1, 3).map(y => `${y.x.m.line}+ at ${cents(y.ask)}`);
-      const note = { title: `Price: ${label(f.x.m)}, ${f.x.side.toUpperCase()} at ${cents(f.ask)}`, body: `Real chance about ${Math.round(f.chance * 100)}%; ${history(f.x)}. ${f.state.why} ${f.state.line}. ${f.state.size.toLocaleString('en-US')} available.${more.length ? ` Also ${more.join(', ')}.` : ''}`, url: kalshiUrl(f.x.m, f.x.side), tag: k };
+      list.sort((a, b) => b.chance - a.chance); const f = list[0], note = { ...alertNote({ m: f.x.m, side: f.x.side, chance: f.chance, ask: f.ask, mult: this.mult(f.x.m.t) }), url: kalshiUrl(f.x.m, f.x.side), tag: k };
       const sent = await this.push(note); this.st.lastAlert = { ts: t, sent, ...note };
       this.setMeta(`al|${k}`, t); this.st.alerts = (this.st.alerts || 0) + 1; this.st.delivered = (this.st.delivered || 0) + sent;
       for (const y of list) this.sql.exec('UPDATE flags SET alert_ts = ?, alert_ask = ?, alert_chance = ? WHERE id = ?', t, y.ask, y.chance, y.id);
     }
+  }
+  // The cards on the Live page. Prices are re-read when they are more than 3 seconds old, so a card follows the price between ticks.
+  async cards() {
+    const t = nowS(), up = this.playing().flatMap(g => Object.values(g.up || {})).filter(u => t - u.okAt <= CARD.grace); if (!up.length || !this.model) return [];
+    if (up.some(u => Date.now() - u.qAt > CARD.quoteMs)) {
+      this.quoting ||= this.quotes([...new Set(up.map(u => u.t))]).then(q => { for (const u of up) if (q[u.t]) Object.assign(u, { q: q[u.t], qAt: Date.now() }); }).finally(() => { this.quoting = null; });
+      await Promise.race([this.quoting, sleep(2000)]);
+    }
+    return pick(up.filter(u => Date.now() - u.qAt < CARD.grace * 1000).flatMap(u => { const c = price(u, u.q, t, this.model.blend.keep, this.holdS); return c ? [{ id: `${u.t}|${u.side}`, name: u.name, stat: u.stat, pk: u.pk, kind: u.kind, side: u.side, cur: u.cur, line: u.line, chance: c.chance, pays: pays(c.ask, this.mult(u.t)), url: u.url }] : []; }));
   }
   async vapid() { let v = this.getMeta('vapid'); if (!v) { v = await generateVapid(); this.setMeta('vapid', v); } return v; }
   async push(payload, only) {
@@ -286,13 +307,14 @@ export class Core extends DurableObject {
 
   // ---------- API ----------
   record() {
-    const flags = this.sql.exec('SELECT * FROM flags ORDER BY id DESC LIMIT 500').toArray().map(f => ({ ...f, state: JSON.parse(f.state) }));
+    const flags = this.sql.exec('SELECT * FROM flags ORDER BY id DESC LIMIT 500').toArray().map(f => ({ ...f, state: JSON.parse(f.state), pays: pays(f.ask, this.mult(f.ticker)), pays60: f.ask60 ? pays(f.ask60, this.mult(f.ticker)) : null }));
     const alerts = this.sql.exec('SELECT count(*) AS n, sum(hit IS NOT NULL) AS done, sum(hit) AS hits, avg(CASE WHEN hit IS NOT NULL THEN alert_chance END) AS chance, avg(CASE WHEN hit IS NOT NULL THEN alert_ask END) AS ask FROM flags WHERE alert_ts IS NOT NULL').toArray()[0];
     const all = this.sql.exec('SELECT count(*) AS n, sum(hit IS NOT NULL) AS done, sum(hit) AS hits, avg(CASE WHEN hit IS NOT NULL THEN chance END) AS chance, avg(CASE WHEN hit IS NOT NULL THEN ask END) AS ask, avg(CASE WHEN hit IS NOT NULL THEN model END) AS model FROM flags').toArray()[0];
     const buckets = this.sql.exec('SELECT CAST(chance * 10 AS INTEGER) AS b, count(*) AS n, avg(chance) AS said, avg(ask) AS ask, avg(model) AS model, avg(hit) AS hit FROM flags WHERE hit IS NOT NULL GROUP BY b ORDER BY b').toArray();
     const checks = this.sql.exec('SELECT CAST(min(chance, 0.9999) * 10 AS INTEGER) AS b, count(*) AS n, avg(chance) AS said, avg(mid) AS price, avg(y) AS hit FROM checks WHERE y IS NOT NULL GROUP BY b ORDER BY b').toArray();
-    const trials = this.sql.exec('SELECT * FROM trials ORDER BY id DESC').toArray().map(r => ({ ...r, lines: JSON.parse(r.lines) }));
-    return { flags, all, alerts, buckets, checks, trials };
+    const trials = this.sql.exec('SELECT * FROM trials ORDER BY id DESC').toArray().map(r => ({ ...r, lines: JSON.parse(r.lines), pays: r.ask ? pays(r.ask, this.mult(r.ticker)) : null }));
+    const notices = this.sql.exec('SELECT ts, game, title, plays, line FROM notices ORDER BY id DESC LIMIT 50').toArray().map(n => ({ ...n, plays: JSON.parse(n.plays) }));
+    return { flags, all, alerts, buckets, checks, trials, notices };
   }
   async fetch(req) {
     const url = new URL(req.url), p = url.pathname;
@@ -300,11 +322,10 @@ export class Core extends DurableObject {
       if (p === '/api/status') return json({ build: this.env.BUILD || null, buildN: +this.env.BUILD_N || null, now: nowS(), st: this.st, playing: this.playing().map(g => g.key), next: Object.values(this.games).filter(g => g.phase === 'pre').sort((a, b) => a.start - b.start).slice(0, 4).map(g => ({ key: g.key, title: g.title, start: g.start, espn: !!g.espn, pregameAt: g.pre?.at || null, markets: g.mk.length })), kalshi: this.k.stats, model: this.st.model || null, priorsBuilt: this.st.priors || null, subs: this.sql.exec('SELECT count(*) AS n FROM subs').toArray()[0].n, archive: this.getMeta('archive'), tests: this.getMeta('tests') });
       if (p === '/api/live') {
         const next = Object.values(this.games).filter(g => g.phase === 'pre').sort((a, b) => a.start - b.start).slice(0, 5).map(g => ({ key: g.key, home: g.home, away: g.away, start: g.start }));
-        const flags = this.sql.exec('SELECT id, ts, game, ticker, side, label, kind, player, ask, chance, model, hit, state, alert_ts FROM flags WHERE ts > ? ORDER BY id DESC LIMIT 60', nowS() - 14 * 3600).toArray().map(f => ({ ...f, state: JSON.parse(f.state) }));
-        const trials = this.sql.exec('SELECT ts, game, team, player, passes, plays, expected, yards, ticker, line, ask, state, hit FROM trials WHERE ts > ? ORDER BY id DESC', nowS() - 14 * 3600).toArray();
-        const notes = this.sql.exec('SELECT ts, game, title, plays, line FROM notices WHERE ts > ? ORDER BY id DESC', nowS() - 14 * 3600).toArray().map(n => ({ ...n, plays: JSON.parse(n.plays) }));
-        return json({ now: nowS(), notes, trials, tickAt: this.st.tickAt, games: Object.fromEntries(this.playing().map(g => [g.key, this.view[g.key] || { home: g.home, away: g.away, rows: [] }])), flags, next, minGap: this.model ? this.model.blend.keep * this.model.blend.listGap : null });
+        const live = this.playing().map(g => ({ away: g.away, home: g.home, ok: !this.view[g.key]?.paused }));
+        return json({ build: this.env.BUILD || null, now: nowS(), tickAt: this.st.tickAt, live, feed: this.st.feed || null, cards: await this.cards(), next });
       }
+      if (p === '/api/board') return json({ now: nowS(), games: this.view });      // every live comparison, for checking the model
       if (p === '/api/record') return json(this.record());
       if (p === '/api/push/key') return json({ key: (await this.vapid()).pub });
       if (p === '/api/push/subscribe' && req.method === 'POST') {
@@ -330,6 +351,5 @@ export function held(h, t, hold = RULE.holdS) {
   const now = h[h.length - 1]; if (Math.abs(now[2] - h[0][2]) > RULE.steady) return null;
   return Math.min(...h.map(x => x[1]));
 }
-export const cents = p => `${+(p * 100).toFixed(1)}¢`;
 // Opens the market in the Kalshi app or site with the side already chosen
 export const kalshiUrl = (m, side) => `https://kalshi.com/markets/${m.series.toLowerCase()}/nfl/${m.event.toLowerCase()}?marketTicker=${m.t}&op_market_ticker=${m.t}&op_side=BUY&op_order_side=${side}&orderSide=${side}`;

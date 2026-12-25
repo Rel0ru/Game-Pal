@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs';
-import { parseSummary, situation } from '../src/venues/espn.js'; import { parseMarket, label } from '../src/nfl/markets.js'; import { agree, situationLine, whyLine, history } from '../src/nfl/words.js';
+import { parseSummary, situation } from '../src/venues/espn.js'; import { parseMarket, label } from '../src/nfl/markets.js'; import { agree, situationLine, whyLine } from '../src/nfl/words.js'; import { pays, times, stat, price, pick, alertNote } from '../src/nfl/cards.js';
 import { blendYes, sides, segment, honest, wantsAlert } from '../src/nfl/chance.js'; import { nameKey, sameName, Priors } from '../src/nfl/priors.js'; import { buildState } from '../src/nfl/state.js'; import { sequences, describe, goalLinePlays } from '../src/nfl/goalline.js'; import { passHeavy, lowLine, offense, ExpectedPass } from '../src/nfl/tilt.js'; import { trialNote } from '../src/nfl/words.js'; import { SAMPLES } from '../src/tests-once.js'; import { kalshiBook } from '../src/lib/books.js';
 const D = JSON.parse(readFileSync(new URL('./replay/data.json', import.meta.url))), B = JSON.parse(readFileSync(new URL('../public/model/nfl_v1.json', import.meta.url))).blend, G = { key: D.key, home: 'LAR', away: 'DAL' };
 const sum = (name, state = 'in') => ({ header: { id: 'e1', competitions: [{ status: { type: { state, name }, period: 2, displayClock: '0:00' }, competitors: D.competitors.map(c => ({ ...c, score: String(c.homeAway === 'home' ? D.hs : D.as) })) }] }, pickcenter: D.pickcenter, drives: { previous: D.drives }, boxscore: { players: D.players } });
@@ -36,7 +36,7 @@ test('chance: quarterback rushing trusts history, other props trust the price; g
 test('order book: a YES ask is a NO bid', () => { const b = kalshiBook({ orderbook_fp: { yes_dollars: [['0.4500', '10'], ['0.4600', '5']], no_dollars: [['0.5300', '7']] } }); assert.deepEqual(b.yesAsks[0], [0.47, 7]); assert.deepEqual(b.noAsks[0], [0.54, 5]); });
 test('alert wording', () => {
   assert.equal(situationLine({ home: 'LAR', away: 'DAL', hs: 7, as: 13, half: true }), 'DAL 13, LAR 7, halftime'); assert.equal(situationLine({ home: 'LAR', away: 'DAL', hs: 7, as: 7, period: 3, clock: 65 }), 'DAL–LAR tied 7–7, 3rd 1:05');
-  assert.equal(whyLine({ m: { kind: 'RUYD' }, row: { car: 5 }, cur: 16, need: 4 }), 'Has 16 rushing yards on 5 carries, needs 4 more.'); assert.equal(whyLine({ m: { kind: 'TD' }, row: {}, cur: 1, need: 1 }), 'Has 1 touchdown, needs 1 more.'); assert.match(history({ side: 'no', p: .8 }), /fell short 80%/);
+  assert.equal(whyLine({ m: { kind: 'RUYD' }, row: { car: 5 }, cur: 16, need: 4 }), 'Has 16 rushing yards on 5 carries, needs 4 more.'); assert.equal(whyLine({ m: { kind: 'TD' }, row: {}, cur: 1, need: 1 }), 'Has 1 touchdown, needs 1 more.');
   assert.equal(whyLine({ m: { kind: 'CAR' }, row: {}, cur: 1, need: 9 }), 'Has 1 carry, needs 9 more.'); assert.equal(whyLine({ m: { kind: 'RUYD' }, row: { car: 1 }, cur: 1, need: 3 }), 'Has 1 rushing yard on 1 carry, needs 3 more.');
 });
 test('core helpers: teams, ESPN day, and a gap that must hold a full minute at a steady price', async () => {
@@ -79,6 +79,31 @@ test('trial: plays counted the way research counts them', () => {
 });
 test('trial: the low line named, and its wording', () => {
   const l = (line, ask) => ({ line, ask }); assert.equal(lowLine([l(175, .94), l(200, .88), l(225, .79), l(250, .6)]).line, 200); assert.equal(lowLine([l(175, .97), l(225, .74), l(250, .66), l(275, .5)]).line, 250); assert.equal(lowLine([l(300, .4)]), null);
-  const n = trialNote({ team: 'GB', qb: 'Jordan Love', yards: 72, passes: 11, n: 13, expected: 8.2, low: l(225, .84), line: 'GB 7, PIT 3, 1st 1:57' }); assert.equal(n.title, 'Trial: Jordan Love 225+ passing yards, YES at 84¢'); assert.equal(n.body, 'GB threw on 11 of its first 13 plays; about 8 is normal. Jordan Love has 72 passing yards. GB 7, PIT 3, 1st 1:57. Promising in testing, not proven.');
+  assert.deepEqual(trialNote({ team: 'GB', low: { m: { name: 'Jordan Love', kind: 'PAYD', line: 225 }, ask: .84, chance: .85 } }), { title: 'Trial: Jordan Love', body: '225+ passing yards, YES, 85%, pays 1.18x' }); assert.equal(trialNote({ team: 'GB', low: null }).title, 'Trial: GB came out pass-heavy');
 });
-test('every alert kind starts with its label', () => { assert.deepEqual(SAMPLES.map(s => s.title.split(':')[0]), ['Price', 'Trial', 'Goal line']); for (const s of SAMPLES) assert.match(s.title, /test alert$/); });
+test('test alerts say so, and show the real wording', () => { for (const s of SAMPLES) assert.match(s.title, /test alert$/i); assert.equal(SAMPLES[0].body, 'A real one looks like this: Woody Marks 60+ rushing yards, YES, 33%, pays 3.18x'); });
+test('what a bet pays: the price plus the fee, as Kalshi shows it', () => {
+  assert.deepEqual([.78, .54, .30].map(p => times(pays(p))), ['1.26x', '1.79x', '3.18x']); assert.equal(times(pays(.5, 0)), '2.00x'); assert.equal(times(pays(.5, .5)), '1.97x');      // no fee, half fee
+  // Kalshi's own worked example: a 5.5 cent buy has a fee of $0.00363825 (docs.kalshi.com/getting_started/fee_rounding)
+  assert.ok(Math.abs(1 / pays(.055) - .055 - .00363825) < 1e-9);
+});
+test('phone alerts read like the cards', () => {
+  const m = { name: 'Woody Marks', kind: 'RUYD', line: 60 }, n = alertNote({ m, side: 'yes', chance: .331, ask: .3 }); assert.equal(`${n.title} ${n.body}`, 'Woody Marks 60+ rushing yards, YES, 33%, pays 3.18x');
+  assert.deepEqual([['TD', 1], ['CAR', 1], ['CAR', 7], ['PATD', 1], ['REC', 1]].map(([kind, line]) => stat({ kind, line })), ['1+ touchdown', '1+ carry', '7+ carries', '1+ passing touchdown', '1+ reception']);
+});
+const Q = (yb, ya, o = {}) => ({ yb, ya, ybs: 9, yas: 9, status: 'active', ...o }), U = (side, p, h = []) => ({ side, coef: [0, .5, .5], p, pRaw: p, h });
+test('a card follows the price, and goes when the price stops being good', () => {
+  const at = (u, q, t = 100) => price(u, q, t, .5), u = U('yes', .7);
+  const a = at(u, Q(.48, .5)), b = at(u, Q(.52, .54)); assert.equal(a.ask, .5); assert.ok(a.chance > .5 && a.chance < .56); assert.equal(b.ask, .54); assert.ok(b.chance > a.chance);
+  assert.ok(at(u, Q(.57, .59)), 'under the 8 points it takes to go up, still over 5: stays'); assert.equal(at(u, Q(.62, .64)), null, 'gap gone'); assert.equal(at(u, Q(.4, .55)), null, 'no real two-sided price'); assert.equal(at(u, Q(.48, .5, { status: 'closed' })), null); assert.equal(at(u, null), null);
+  const no = at(U('no', .3), Q(.5, .52)); assert.equal(no.ask, .5); assert.ok(no.chance > .5);
+  let n = 0; for (let a = 3; a < 95; a++) for (let m = 1; m < 100; m++) for (const s of ['yes', 'no']) { const c = at(U(s, m / 100), Q((a - 1) / 100, a / 100)); if (c) { n++; assert.ok(c.chance * pays(c.ask) > 1, `${s} at ${a}, history ${m}: the chance shown must beat the cost`); } } assert.ok(n > 1000, n);
+});
+test('a card goes when its side suddenly gets cheaper: traders know something the box score does not', () => {
+  const h = [[60, .49]]; assert.ok(price(U('yes', .7, h), Q(.46, .48), 100, .5)); assert.equal(price(U('yes', .7, h), Q(.44, .46), 100, .5), null); assert.ok(price(U('yes', .7, h), Q(.44, .46), 130, .5), 'a minute later the new price stands');
+  assert.equal(price(U('no', .3, h), Q(.53, .55), 100, .5), null, 'NO is cheaper when YES rises'); assert.ok(price(U('yes', .7, h), Q(.53, .55), 100, .5), 'dearer is fine while the gap lasts');
+});
+test('cards: one per player and stat, the few most likely to hit, likeliest first', () => {
+  const c = (id, pk, kind, chance) => ({ id, pk, kind, chance }), out = pick([c('a', 'HOU|marks', 'RUYD', .33), c('b', 'HOU|marks', 'RUYD', .46), c('c', 'HOU|stroud', 'CAR', .83), c('d', 'HOU|marks', 'CAR', .6), c('e', 'x', 'TD', .2), c('f', 'y', 'TD', .21), c('g', 'z', 'TD', .22)]);
+  assert.deepEqual(out.map(x => x.id), ['c', 'd', 'b', 'g', 'f']);
+});
