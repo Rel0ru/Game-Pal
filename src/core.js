@@ -25,7 +25,7 @@ const WINDOW_MS = 240_000, PRE_S = 3 * 3600, SITE = 'https://game-pal.reloru.wor
 const CODES = new Set('ARI ATL BAL BUF CAR CHI CIN CLE DAL DEN DET GB HOU IND JAC KC LAC LAR LV MIA MIN NE NO NYG NYJ PHI PIT SEA SF TB TEN WAS'.split(' '));
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)`,
-  // every flag, exactly as shown when it fired; only the settlement and follow-up price columns are written later
+  // every flag, exactly as shown when it fired; only the settlement, follow-up price and final (the number he finished on) columns are written later
   `CREATE TABLE IF NOT EXISTS flags (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, game TEXT NOT NULL, ticker TEXT NOT NULL, side TEXT NOT NULL,
      kind TEXT NOT NULL, label TEXT NOT NULL, player TEXT, line REAL, cur REAL, ask REAL NOT NULL, size REAL, chance REAL NOT NULL, blend REAL NOT NULL, model REAL NOT NULL,
      state TEXT NOT NULL, ver TEXT NOT NULL, alert_ts INTEGER, alert_ask REAL, alert_chance REAL, ask60 REAL, result TEXT, hit INTEGER, settled_ts INTEGER, UNIQUE (ticker, side))`,
@@ -47,7 +47,7 @@ export class Core extends DurableObject {
     for (const s of SCHEMA) this.sql.exec(s); blobTable(this.sql); this.sql.exec('DROP TABLE IF EXISTS notes');      // the first goal-line table; it never held a row
     this.st = { boot: Date.now(), tickAt: 0, tickMs: 0, ticks: 0, scheduleAt: 0, settleAt: 0, errors: [] };
     this.games = {}; this.view = {}; this.cand = new Map(); this.model = null; this.priors = null; this.savedAt = 0; this.running = null; this.fee = {}; this.feeAt = 0; this.quoting = null;
-    if (!this.sql.exec("SELECT 1 FROM pragma_table_info('trials') WHERE name = 'chance'").toArray().length) this.sql.exec('ALTER TABLE trials ADD COLUMN chance REAL');
+    for (const [tb, col] of [['trials', 'chance'], ['trials', 'final'], ['flags', 'final']]) if (!this.sql.exec('SELECT 1 FROM pragma_table_info(?) WHERE name = ?', tb, col).toArray().length) this.sql.exec(`ALTER TABLE ${tb} ADD COLUMN ${col} REAL`);
     ctx.blockConcurrencyWhile(async () => {
       try { const b = await loadBlob(this.sql, 'games'); if (b) { this.games = b.v.games; this.view = b.v.view || {}; this.cand = new Map(b.v.cand || []); Object.assign(this.st, b.v.st, { boot: this.st.boot, errors: [] }); } } catch (e) { this.err('restore', e); }
     });
@@ -74,7 +74,7 @@ export class Core extends DurableObject {
     }
     if (this.playing().length) return 200;
     const t = nowS(), soon = Object.values(this.games).some(g => g.phase === 'pre' && g.start - t < 600);
-    const owed = Object.values(this.games).some(g => g.phase === 'post' && t - (g.endedAt || 0) < 7200) && this.sql.exec('SELECT 1 FROM flags WHERE hit IS NULL UNION SELECT 1 FROM trials WHERE settled_ts IS NULL LIMIT 1').toArray().length > 0;
+    const owed = Object.values(this.games).some(g => g.phase === 'post' && t - (g.endedAt || 0) < 7200) && this.sql.exec('SELECT 1 FROM flags WHERE hit IS NULL OR (final IS NULL AND player IS NOT NULL AND ts > ?1) UNION SELECT 1 FROM trials WHERE settled_ts IS NULL OR (final IS NULL AND ts > ?1) LIMIT 1', t - 86400).toArray().length > 0;
     return soon ? 15_000 : owed ? this.holdS * 1000 : Object.values(this.games).some(g => g.phase === 'pre' && g.start - t < PRE_S) ? 60_000 : 300_000;
   }
   async load() {
@@ -95,7 +95,7 @@ export class Core extends DurableObject {
     const due = Object.values(this.games).some(g => g.phase === 'pre' && g.start <= t && t - g.start < 4 * 3600);
     if (t - this.st.scheduleAt > (due ? 20 : near ? 120 : 1800)) { try { await this.schedule(); this.st.scheduleAt = t; } catch (e) { this.err('schedule', e); } }
     for (const g of Object.values(this.games)) if (g.phase === 'pre' && g.start - t < PRE_S && t - (g.pre?.at || 0) > (g.start - t < 1200 ? 120 : 600)) { try { await this.pregame(g); } catch (e) { this.err(`pregame ${g.key}`, e); } }
-    await this.settle(true);
+    await this.settle(true); await this.finals();
     try { await testAlerts(this); } catch (e) { this.err('test-alerts', e); }
     if (!near) { try { await archiveOld(this.sql, this.env.LAKE, m => this.setMeta('archive', m), this.getMeta('archive')); } catch (e) { this.err('archive', e); } }
     await this.save();
@@ -303,6 +303,24 @@ export class Core extends DurableObject {
       }
       for (const r of tr) if (r.lines.every(l => ['yes', 'no'].includes(qs[l.t]?.result))) this.sql.exec('UPDATE trials SET lines = ?, hit = ?, settled_ts = ? WHERE id = ?', JSON.stringify(r.lines.map(l => ({ ...l, hit: qs[l.t].result === 'yes' ? 1 : 0 }))), r.ticker ? (qs[r.ticker].result === 'yes' ? 1 : 0) : null, t, r.id);
     } catch (e) { this.err('settle', e); }
+  }
+
+  // The number each player finished on, from ESPN's final box score, for every settled flag and trial of the past week.
+  // One that contradicts Kalshi's result is read again every half hour for a day, in case the box score gets corrected.
+  async finals() {
+    const t = nowS(); if (!this.model || t - (this.st.finalsAt || 0) < this.holdS * 2) return; this.st.finalsAt = t;
+    const again = t - (this.st.recheckAt || 0) >= 1800, week = t - 7 * 86400; if (again) this.st.recheckAt = t;
+    const rows = [...this.sql.exec("SELECT id, ts, game, player AS pk, kind, line, result = 'yes' AS yes, final FROM flags WHERE hit IS NOT NULL AND player IS NOT NULL AND ts > ?", week).toArray().map(r => ({ ...r, tb: 'flags' })),
+      ...this.sql.exec('SELECT id, ts, game, team, player, line, hit AS yes, final FROM trials WHERE settled_ts IS NOT NULL AND ts > ?', week).toArray().map(r => ({ ...r, tb: 'trials', kind: 'PAYD', pk: `${r.team}|${nameKey(r.player)}` }))]
+      .filter(r => this.games[r.game]?.phase !== 'in' && (r.final == null || (again && r.line != null && t - r.ts < 86400 && (r.final >= r.line) !== !!r.yes)));
+    for (const [key, list] of Map.groupBy(rows, r => r.game)) {
+      try {
+        const tm = splitTeams(key), id = this.games[key]?.espn || (tm && espnGames(await scoreboard(espnDay(key))).find(x => x.home === tm.home && x.away === tm.away)?.id); if (!id) continue;
+        const b = parseSummary(await summary(id)); if (b.state !== 'post') continue;
+        const box = new Map(Object.values(b.players).map(p => [`${p.team}|${nameKey(p.name)}`, p]));
+        for (const r of list) if (box.has(r.pk)) this.sql.exec(`UPDATE ${r.tb} SET final = ? WHERE id = ?`, this.model.current(r.kind, box.get(r.pk)), r.id);
+      } catch (e) { this.err(`finals ${key}`, e); }
+    }
   }
 
   // ---------- API ----------

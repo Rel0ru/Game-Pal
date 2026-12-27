@@ -33,8 +33,9 @@ evidence and the architecture; this file has what a session needs to work on it.
   and its price again when `/api/live` is read. The app shows prices as "pays 3.18x" or as a %, with no ¢.
 - `/api/board` lists every live comparison, flagged or not.
 - `src/tests-once.js` sends one test alert of each kind when `BATCH` changes. Keep it off any public route.
-- `flags` rows are written once, at the ask on a fresh order book. Only the alert, follow-up price and settlement columns
-  change later. Never re-score old flags with a new model: `ver` says which model made them.
+- `flags` rows are written once, at the ask on a fresh order book. Only the alert, follow-up price, settlement and
+  `final` columns change later. `final` is the number the player finished on, from ESPN's final box score (`finals()`).
+  Never re-score old flags with a new model: `ver` says which model made them.
 
 ## Model
 
