@@ -14,9 +14,9 @@ what happened to players in the same spot since 2013.
 - **Live** shows up to five bets as cards: the player, the stat and line, YES or NO, a bar of his current stat against the
   line, the chance that side hits, and what it pays. Likeliest first, one per player and stat. Every number updates live,
   a card goes when its price stops being good, and tapping one opens it on Kalshi.
-- **Record** scores every flag when Kalshi settles it, and also every price it saw at the end of the 1st quarter,
-  halftime and the end of the 3rd, so the probabilities can be checked against results. It also keeps past Trial and Goal
-  line alerts.
+- **Record** scores every flag when Kalshi settles it, with the number the player finished on, and also every price it saw
+  at the end of the 1st quarter, halftime and the end of the 3rd, so the probabilities can be checked against results. It
+  also keeps past Trial and Goal line alerts.
 - Alerts come in three kinds:
   - **Price:** worded like a card: "Woody Marks 60+ rushing yards, YES, 33%, pays 3.18x".
   - **Trial:** a team comes out far more pass-heavy than it normally is in the 1st quarter. Names one of the quarterback's
